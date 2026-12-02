@@ -239,6 +239,9 @@
         tabs: classTabs.map((t) => ({ id: t.id, name: t.name })), active: activeClassTabId
       }));
     } catch (e) {}
+    // v4.23: keep the sync layer's tab current — it tags outgoing board
+    // content with this tab and drops incoming content for other tabs.
+    if (window.BoardSync) window.BoardSync.activeTab = activeClassTabId;
   }
   function restoreClassTabs(room) {
     try {
@@ -253,6 +256,7 @@
       classTabs = tabs;
       activeClassTabId = (data.active && tabs.some((t) => t.id === data.active)) ? data.active : tabs[0].id;
     } catch (e) { classTabs = defaultClassTabs(); activeClassTabId = classTabs[0].id; }
+    if (window.BoardSync) window.BoardSync.activeTab = activeClassTabId; // v4.23
   }
   function serializeBoard() {
     return JSON.parse(JSON.stringify({
@@ -340,17 +344,21 @@
       label.textContent = tab.name;
       btn.appendChild(label);
       btn.addEventListener('click', () => switchClassTab(tab.id));
-      const ren = document.createElement('span');
-      ren.textContent = ' ✎';
-      ren.title = 'Rename tab';
-      ren.style.cursor = 'pointer';
-      ren.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const nv = window.prompt('Rename class tab:', tab.name);
-        if (nv && nv.trim()) { tab.name = nv.trim(); renderClassTabs(); }
-      });
-      btn.appendChild(ren);
-      if (classTabs.length > 1) {
+      // v4.23: students cannot rename or close tabs either (like the
+      // + New tab button, v4.8) — their list is adopted from the teacher.
+      if (isTeacher()) {
+        const ren = document.createElement('span');
+        ren.textContent = ' ✎';
+        ren.title = 'Rename tab';
+        ren.style.cursor = 'pointer';
+        ren.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const nv = window.prompt('Rename class tab:', tab.name);
+          if (nv && nv.trim()) { tab.name = nv.trim(); renderClassTabs(); broadcastTabs(); }
+        });
+        btn.appendChild(ren);
+      }
+      if (classTabs.length > 1 && isTeacher()) {
         const cl = document.createElement('span');
         cl.textContent = ' ×';
         cl.title = 'Close tab';
@@ -360,7 +368,7 @@
           if (window.confirm('Close tab "' + tab.name + '"? Its saved board is kept in cloud save until New board clears it.')) {
             classTabs = classTabs.filter((t) => t.id !== tab.id);
             if (activeClassTabId === tab.id) switchClassTab(classTabs[0].id);
-            else renderClassTabs();
+            else { renderClassTabs(); broadcastTabs(); }
           }
         });
         btn.appendChild(cl);
@@ -387,12 +395,17 @@
       applyBoardState(fresh);
       tab.state = serializeBoard();
       renderClassTabs();
+      broadcastTabs(); // v4.23: the new tab exists on every device at once
       scheduleCloudSave();
       showToast('New tab: ' + tab.name);
     });
     bar.appendChild(add);
   }
-  function switchClassTab(tabId) {
+  // v4.23: switch tabs. opts.follow = this switch adopts the TEACHER's
+  // active tab (a tabs_update / cloud_updated / snapshot said so): no
+  // broadcast back, and a snapshot is requested so strokes drawn between
+  // the teacher's switch and this follow still arrive.
+  function switchClassTab(tabId, opts) {
     if (tabId === activeClassTabId) return;
     saveCurrentTabState();
     const tab = classTabs.find((t) => t.id === tabId);
@@ -404,7 +417,53 @@
     else { tab.state = serializeBoard(); }
     renderClassTabs();
     loadCloudBoard();
-    showToast('Tab: ' + tab.name + ' (per-device — students do not auto-follow tab switches)');
+    if (opts && opts.follow) {
+      if (window.BoardSync) window.BoardSync.send('request_snapshot', { requesterId: window.BoardSync.clientId });
+      showToast('Following teacher: ' + tab.name);
+    } else if (isTeacher()) {
+      showToast('Tab: ' + tab.name + ' — students follow to this tab');
+      broadcastTabs(); // v4.23: teacher-initiated switch (students never broadcast)
+    } else {
+      showToast('Tab: ' + tab.name);
+    }
+  }
+
+  // v4.23: adopt a tab list received from the room (tabs_update or a
+  // snapshot). Local tab objects — with their cached board states — are
+  // kept for ids that still exist; new tabs start empty; removed tabs go
+  // away. The active tab is left alone here; the caller decides whether
+  // to follow it.
+  function adoptTabList(tabs) {
+    if (!Array.isArray(tabs) || !tabs.length) return false;
+    const clean = tabs.filter((t) => t && typeof t.id === 'string' && t.id && typeof t.name === 'string' && t.name.trim())
+      .map((t) => ({ id: t.id, name: t.name.trim() }));
+    if (!clean.length) return false;
+    const kept = new Map(classTabs.map((t) => [t.id, t]));
+    classTabs = clean.map((t) => kept.get(t.id) || { id: t.id, name: t.name, state: null });
+    if (!classTabs.some((t) => t.id === activeClassTabId)) activeClassTabId = classTabs[0].id;
+    renderClassTabs();
+    return true;
+  }
+
+  // v4.23: tell the room the tab list + which tab is active. Teacher
+  // only — a student device never sends this (its list is adopted).
+  function broadcastTabs() {
+    if (!isTeacher() || !window.BoardSync) return;
+    window.BoardSync.send('tabs_update', {
+      tabs: classTabs.map((t) => ({ id: t.id, name: t.name })),
+      active: activeClassTabId
+    });
+  }
+
+  // v4.23: follow the teacher to a tab (tabs_update / cloud_updated).
+  // If the tab is unknown here it is first added to the list.
+  function followTeacherTab(tabId) {
+    if (!tabId) return;
+    if (!classTabs.some((t) => t.id === tabId)) {
+      classTabs.push({ id: tabId, name: 'Class', state: null });
+      renderClassTabs();
+    }
+    switchClassTab(tabId, { follow: true });
   }
   function applyTheme(theme) {
     currentTheme = theme === 'light' ? 'light' : 'dark';
@@ -921,6 +980,15 @@
       }
     }).finally(() => { cloudSaveInFlight = false; });
   }
+  // v4.23: does the current board hold anything? Same test loadCloudBoard
+  // uses — frames alone do not count (every tab starts with one).
+  function boardHasContent() {
+    return !!((board.strokes && board.strokes.length) || (board.shapes && board.shapes.length)
+      || (board.shapes3d && board.shapes3d.length)
+      || (board.lines && board.lines.length) || (board.images && board.images.length)
+      || (board.texts && board.texts.length)
+      || board.instruments.protractor.visible || board.instruments.ruler.visible || board.instruments.compass.visible);
+  }
   function loadCloudBoard() {
     const { url, key, room } = cloudCreds();
     // v4.2: missing credentials must NOT leave saves blocked forever. Mark the load
@@ -935,13 +1003,8 @@
     }
     // Never overwrite a board that already has content (e.g. a live host snapshot just
     // arrived): cloud restore is for an empty tab / a fresh reload, not a live room takeover.
-    const hasContent = (board.strokes && board.strokes.length) || (board.shapes && board.shapes.length)
-      || (board.shapes3d && board.shapes3d.length)
-      || (board.lines && board.lines.length) || (board.images && board.images.length)
-      || (board.texts && board.texts.length)
-      || board.instruments.protractor.visible || board.instruments.ruler.visible || board.instruments.compass.visible;
     const tab = activeClassTabId;
-    if (hasContent) { cloudLoadDone = true; cloudLoadResolvedFor = room + '|' + tab; flushCloudSavePending(); return; }
+    if (boardHasContent()) { cloudLoadDone = true; cloudLoadResolvedFor = room + '|' + tab; flushCloudSavePending(); return; }
     cloudLoadInFlight = true;
     setCloudStatus('Cloud: loading saved board…');
     fetch(url + '/rest/v1/board_saves?room=eq.' + encodeURIComponent(room) + '&tab=eq.' + encodeURIComponent(tab) + '&select=state&limit=1', {
@@ -954,6 +1017,12 @@
       }
       return r.json();
     }).then((rows) => {
+      // v4.23: re-check at resolve time, not just at call time. A live
+      // snapshot may have arrived while this fetch was in flight (e.g. a
+      // student following the teacher to a new tab) — a stale cloud copy
+      // must never clobber it. Same if the user switched tabs meanwhile.
+      if (activeClassTabId !== tab) return;
+      if (boardHasContent()) return;
       if (rows && rows.length && rows[0].state) {
         // Only adopt a cloud board when the current tab is still empty-ish, or it was
         // explicitly requested by a tab switch: a fresh page with a saved board restores it.
@@ -2606,6 +2675,31 @@
     ctx.restore();
   }
 
+  // v4.23: a sharp spike whose apex is exactly (tx, ty) — the point on
+  // the board. (hx, hy) is the hinge end: the spike runs back along the
+  // leg from the apex. Used for both compass legs, so the pivot and the
+  // radius point read precisely instead of hiding inside a blob.
+  function drawSpikeTip(tx, ty, hx, hy, len, halfW, fill, stroke) {
+    const dx = tx - hx, dy = ty - hy;
+    const d = Math.hypot(dx, dy) || 1;
+    const ux = dx / d, uy = dy / d;
+    const bx = tx - ux * len, by = ty - uy * len;
+    const px = -uy, py = ux; // perpendicular
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(bx + px * halfW, by + py * halfW);
+    ctx.lineTo(bx - px * halfW, by - py * halfW);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    return { x: bx, y: by };
+  }
+
   function drawCompass(comp) {
     const hinge = getCompassHinge(comp);
     const rPx = dist(comp.nx, comp.ny, comp.px, comp.py);
@@ -2625,50 +2719,47 @@
     ctx.stroke();
     ctx.restore();
 
+    // v4.23: both legs taper to sharp needle points — the apex IS the
+    // pivot / radius point, so placement reads precisely. The old 9–10 px
+    // blobs hid the exact point inside a circle. Legs stop at the spike
+    // base (a round cap at the tip would poke out past the spike). The
+    // drag areas are unchanged (distance-based hit test), so grabbing the
+    // tips works exactly as before.
+    const SPIKE_LEN = 20;
+    const legBase = (tx, ty) => {
+      const d = Math.hypot(tx - hinge.x, ty - hinge.y) || 1;
+      return { x: tx - ((tx - hinge.x) / d) * SPIKE_LEN, y: ty - ((ty - hinge.y) / d) * SPIKE_LEN };
+    };
     // Left leg: Hinge to Needle
+    const nBase = legBase(comp.nx, comp.ny);
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 6;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(hinge.x, hinge.y);
-    ctx.lineTo(comp.nx, comp.ny);
+    ctx.lineTo(nBase.x, nBase.y);
     ctx.stroke();
 
     // Right leg: Hinge to Pencil
+    const pBase = legBase(comp.px, comp.py);
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(hinge.x, hinge.y);
-    ctx.lineTo(comp.px, comp.py);
+    ctx.lineTo(pBase.x, pBase.y);
     ctx.stroke();
 
-    // Needle tip (draggable vertex point)
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(comp.nx, comp.ny, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 9px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('+', comp.nx, comp.ny);
+    // Needle tip: steel spike, apex exactly on the pivot point.
+    drawSpikeTip(comp.nx, comp.ny, hinge.x, hinge.y, SPIKE_LEN, 4.5, '#94a3b8', '#64748b');
 
-    // Pencil tip (draggable radius/swing point)
-    ctx.fillStyle = comp.color || '#dc2626';
-    ctx.beginPath();
-    ctx.arc(comp.px, comp.py, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 9px Inter, sans-serif';
-    ctx.fillText('✎', comp.px, comp.py);
+    // Pencil tip: sharpened pencil — coloured spike with a dark graphite
+    // point, apex exactly on the radius point.
+    drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, SPIKE_LEN, 5, comp.color || '#dc2626', null);
+    drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, 6, 1.8, '#1e293b', null);
 
     // Hinge crown (draggable whole-compass mover)
+    ctx.textAlign = 'center'; // v4.23: the old needle-tip block set this;
+    ctx.textBaseline = 'middle'; // the ✥ / ↻ / button / radius texts below rely on it.
     ctx.fillStyle = '#1e293b';
     ctx.beginPath();
     ctx.arc(hinge.x, hinge.y, 13, 0, Math.PI * 2);
@@ -7859,6 +7950,10 @@
   const SNAPSHOT_DIRECT_LIMIT = 98304; // same as IMAGE_DIRECT_LIMIT
   function sendBoardSnapshot() {
     const snap = serializeBoard();
+    // v4.23: the snapshot carries the tab list + active tab, so a joining
+    // student learns the classes and lands on the one being taught.
+    snap.tabs = classTabs.map((t) => ({ id: t.id, name: t.name }));
+    snap.activeTab = activeClassTabId;
     snap.images = board.images.map((im) => imageMetaFor(im));
     const json = JSON.stringify(snap);
     if (json.length > SNAPSHOT_DIRECT_LIMIT) {
@@ -8836,11 +8931,32 @@
       // ~80 messages and risk the 100 msg/sec project limit. The
       // creator's / teacher's copy is the authoritative one. A room with
       // neither still loads from the cloud on a fresh page load.
-      if (window.BoardSync.isCreator || isTeacher()) sendBoardSnapshot(); // v4.7: photos travel chunked, not in the snapshot
+      if (window.BoardSync.isCreator || isTeacher()) {
+        sendBoardSnapshot(); // v4.7: photos travel chunked, not in the snapshot
+        broadcastTabs(); // v4.23: a joining student learns the tabs too
+      }
     });
 
     sync.on('apply_snapshot', (snap) => {
       if (!snap) return;
+      // v4.23: adopt the tab list the snapshot carries, then decide
+      // whether its board belongs on this device's current tab.
+      if (snap.tabs) adoptTabList(snap.tabs);
+      if (snap.activeTab && snap.activeTab !== activeClassTabId
+        && classTabs.some((t) => t.id === snap.activeTab)) {
+        if (!boardHasContent()) {
+          // Joining (or following) with an empty board: land on the tab
+          // being taught and take its board below.
+          saveCurrentTabState();
+          activeClassTabId = snap.activeTab;
+          if (window.BoardSync) window.BoardSync.activeTab = activeClassTabId;
+          renderClassTabs();
+        } else {
+          // Mid-class on another tab with work on it: keep the list, do
+          // not yank the student over and do not apply foreign content.
+          return;
+        }
+      }
       if (Array.isArray(snap.frames)) board.frames = snap.frames;
       ensureFrameSeqs(); // v4.8: snapshots may carry frames without numbers
       if (Array.isArray(snap.shapes)) board.shapes = snap.shapes;
@@ -8877,9 +8993,23 @@
     // v4.16: the teacher just saved to the cloud — students pull it.
     // Teachers ignore it (they ARE the source). Students are view-only,
     // so the cloud copy cannot clobber any local edit of theirs.
-    sync.on('cloud_updated', () => {
+    sync.on('cloud_updated', (data) => {
       if (isTeacher()) return;
+      // v4.23: the save names its tab — if the teacher is on another tab,
+      // follow them there (the switch loads that tab's cloud board);
+      // pulling into the wrong tab is exactly the old bug.
+      if (data && data.tab && data.tab !== activeClassTabId) {
+        followTeacherTab(data.tab);
+        return;
+      }
       pullCloudBoard();
+    });
+
+    // v4.23: the teacher's tab list changed (add / rename / close /
+    // switch). Adopt the list; if the teacher is on another tab, follow.
+    sync.on('tabs_update', (msg) => {
+      if (!msg || !adoptTabList(msg.tabs)) return;
+      if (msg.active && msg.active !== activeClassTabId) followTeacherTab(msg.active);
     });
 
     sync.on('instrument_update', (payload) => {

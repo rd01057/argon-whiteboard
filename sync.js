@@ -27,6 +27,24 @@
     }
   }
 
+  // v4.23: the board-content event types. Shared by the student-role
+  // filter and the class-tab filter in handleIncomingMessage, and by the
+  // tab stamping in send(). Chat, voice, presence, snapshot requests,
+  // tab-list and cloud notices are NOT in this list: they are room-level
+  // and must reach every device whatever tab it is on.
+  const BOARD_MUTATION_EVENTS = new Set([
+    'stroke_add', 'stroke_update',
+    'shape_add', 'shape_update',
+    'shape3d_add', 'shape3d_update', // v4.10: 3D shapes
+    'line_add', 'line_update',
+    'frame_add', 'frame_update',
+    'image_add', 'image_update', 'image_meta', 'image_chunk',
+    'text_add', 'text_update',
+    'object_delete', 'clear_drawings', 'board_snapshot', 'instrument_update',
+    // v4.12 teacher-only classroom broadcast events:
+    'laser_point', 'follow_frame', 'spotlight_update'
+  ]);
+
   class BoardSyncManager {
     constructor() {
       this.clientId = 'peer_' + Math.random().toString(36).substring(2, 9);
@@ -47,7 +65,12 @@
       // v4.8: teacher/student role for this device. Set from interactive.js
       // (myRole). The packet carries it so every peer can ignore board edits
       // sent by a student device; 'student' is the default (view-only).
-      this.myRole = 'student';
+      this.myRole = 'student'; // v4.23: the class tab this device is on.
+      // Set from interactive.js (persist/restoreClassTabs). Board content
+      // this device sends is tagged with it; content received for another
+      // tab is dropped in handleIncomingMessage. Empty = unknown (no
+      // filtering, so older flows and tests keep working).
+      this.activeTab = '';
       // v4.16: connection watchdog. Broadcast has no delivery receipt and
       // the board never noticed a silently dead channel (the green dot
       // stayed on while nothing arrived). lastRxAt records the last
@@ -572,19 +595,18 @@
       // device's own UI gating is bypassed. Chat and voice events are NOT in
       // this list, so students can still message and listen. Peers on older
       // versions send no senderRole and are treated as teachers (compatible).
-      const BOARD_MUTATION_EVENTS = new Set([
-        'stroke_add', 'stroke_update',
-        'shape_add', 'shape_update',
-        'shape3d_add', 'shape3d_update', // v4.10: 3D shapes
-        'line_add', 'line_update',
-        'frame_add', 'frame_update',
-        'image_add', 'image_update', 'image_meta', 'image_chunk',
-        'text_add', 'text_update',
-        'object_delete', 'clear_drawings', 'board_snapshot', 'instrument_update',
-        // v4.12 teacher-only classroom broadcast events:
-        'laser_point', 'follow_frame', 'spotlight_update'
-      ]);
       if (msg.senderRole === 'student' && BOARD_MUTATION_EVENTS.has(msg.type)) return;
+
+      // v4.23: class-tab filter. Board content for another tab is dropped
+      // here, so a stroke drawn on Class 2 can never land on a student's
+      // Class 1 board. Only content types are filtered — a stray tab field
+      // on a room-level message (chat, voice, tabs_update, cloud notice)
+      // can never drop it. Exempt: board_snapshot (its handler adopts
+      // the tab list and decides by tab — it is also the late-joiner's
+      // catch-up), and anything without a tab (older versions) passes
+      // through unchanged.
+      if (msg.tab && this.activeTab && msg.tab !== this.activeTab
+        && BOARD_MUTATION_EVENTS.has(msg.type) && msg.type !== 'board_snapshot') return;
 
       if (msg.senderId && !this.peers.has(msg.senderId)) {
         this.peers.add(msg.senderId);
@@ -633,6 +655,13 @@
         data: data,
         ts: Date.now()
       };
+
+      // v4.23: tag board content with this device's class tab, at the
+      // packet level — the caller's object is never mutated. Peers on
+      // another tab drop it in handleIncomingMessage.
+      if (BOARD_MUTATION_EVENTS.has(type) && this.activeTab) {
+        packet.tab = this.activeTab;
+      }
 
       if (this.localChannel) {
         try {
