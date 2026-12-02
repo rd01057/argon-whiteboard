@@ -1,4 +1,7 @@
-# Geometry Whiteboard — Argon v4.19
+# Geometry Whiteboard — Argon v4.20
+
+## v4.20 — what is new (1 small change, built on v4.19)
+1. **Laser pointer trails last longer** — the red laser trail used to fade out after 1.1 seconds, too quick to read while pointing at something in class. It now lasts ~2 seconds. One named constant (`LASER_TRAIL_MS = 2000`) drives both the point lifetime and the visual fade, so they can never drift apart again. Everything else is v4.19 unchanged.
 
 ## v4.19 — what is new (4 fixes from device testing, built on v4.18)
 1. **No more popups while writing** — saving to the cloud and (re)joining the room used to flash a popup every few seconds ("Cloud saved", "Joined live room"). Routine saves and joins are now silent: the status line already shows "Cloud: saved 21:40" and the badge already says "Live Sync". Popups are kept only for things that need you: a failed save, a failed sync, or the connection giving up ("reload the page").

@@ -142,6 +142,8 @@
   }
 
   // v4.12: Live Laser Pointer trails (ephemeral, never saved to undo/cloud)
+  // v4.20: trails last ~2 s (LASER_TRAIL_MS) — was 1.1 s, too short to read while pointing.
+  const LASER_TRAIL_MS = 2000;
   const laserTrails = []; // [{ points: [{x, y, ts}], color }]
   let activeLaserTrail = null;
   let laserCleanupRaf = null;
@@ -152,7 +154,7 @@
       let anyLeft = false;
       for (let i = laserTrails.length - 1; i >= 0; i--) {
         const tr = laserTrails[i];
-        tr.points = tr.points.filter((p) => now - p.ts < 1100);
+        tr.points = tr.points.filter((p) => now - p.ts < LASER_TRAIL_MS);
         if (tr.points.length === 0 && tr !== activeLaserTrail) {
           laserTrails.splice(i, 1);
         } else if (tr.points.length > 0) {
@@ -7114,7 +7116,7 @@
       if (!pts || !pts.length) continue;
       for (let i = 1; i < pts.length; i++) {
         const age = now - pts[i].ts;
-        const alpha = Math.max(0, 1 - age / 1100);
+        const alpha = Math.max(0, 1 - age / LASER_TRAIL_MS);
         if (alpha <= 0.02) continue;
         ctx.beginPath();
         ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
