@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Argon v4.21 -->
+<!-- Argon v4.22 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -10,7 +10,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/dist/umd/supabase.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Serif:wght@400;600;700&family=Caveat:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
   <style>
 
@@ -706,6 +706,14 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <span>Size:</span>
           <input type="number" id="textSizeInput" value="22" min="12" max="72" class="w-14 px-1.5 py-0.5 text-xs border border-slate-300 rounded" title="Text size in px" />
         </label>
+        <!-- v4.22: font picker + B / I / U (options filled from TEXT_FONTS) -->
+        <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+          <span>Font:</span>
+          <select id="textFontSelect" class="px-1.5 py-0.5 text-xs border border-slate-300 rounded bg-white dark:bg-slate-800 dark:text-slate-200" title="Font"></select>
+        </label>
+        <button type="button" id="textBoldToggle" class="subtool-btn font-bold" title="Bold">B</button>
+        <button type="button" id="textItalicToggle" class="subtool-btn italic" title="Italic">I</button>
+        <button type="button" id="textUnderlineToggle" class="subtool-btn underline" title="Underline">U</button>
         <div class="h-4 w-px bg-slate-300 dark:bg-slate-700"></div>
         <!-- v4.12 ADDITION: Geometry & Math Symbol Quick-Insert Bar -->
         <div class="tool-cluster" role="group" aria-label="Quick Geometry Symbols">

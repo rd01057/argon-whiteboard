@@ -1,4 +1,9 @@
-# Geometry Whiteboard — Argon v4.21
+# Geometry Whiteboard — Argon v4.22
+
+## v4.22 — what is new (font picker + bold / italic / underline, built on v4.21)
+1. **Font picker** — the Text Box tab now has a Font dropdown, and the floating bar under a selected text box has one too: Inter (Default), Serif, Handwriting, Mono, Bengali (Hind Siliguri). The picked font applies to the selected box and becomes the default for the next box; pasted text uses it as well. It syncs to students and saves to the cloud. Old text boxes keep looking exactly as before (Inter, weight 600).
+2. **Bold, italic, underline** — B, I and U buttons sit next to the font dropdown in both places. Bold is weight 700 (today's text is 600, so it is a visible step up); underline is drawn by hand under each line, since canvas has no built-in underline. All three sync to students, show in the editor while typing, and carry into the frames-only PDF export.
+3. One honest limit: the picker changes Latin fonts; Bengali text written in a Latin font still falls back to the device's Bengali font — pick the Bengali font for Bengali text boxes.
 
 ## v4.21 — what is new (pasted text + pasted images land on the frame, built on v4.20)
 1. **Pasted text now lands on the board** — copying text from anywhere (a book, a website, a document) and pressing Ctrl/Cmd+V used to do nothing, because paste only looked for images. Pasted text now becomes a text box on the board, in the current text size and colour, synced to students and saved to the cloud like any typed text. The font is still Inter — the board has one font and no font picker, so a pasted font cannot carry over; only the words land.

@@ -48,6 +48,8 @@
     activeTab: 'select', // 'select' | 'pen' | 'shapes' | 'lines' | 'frames' | 'instruments' | 'textbox'
     textColor: '#0f172a',
     textSize: 22,
+    textFont: 'Inter', // v4.22: default font for new/pasted text boxes
+    textBold: false, textItalic: false, textUnderline: false, // v4.22
     penSubTool: 'pen',   // 'pen' | 'highlighter' | 'eraser' | 'measure'
     penColor: '#0f172a',
     penWidth: 2,
@@ -2139,11 +2141,23 @@
       ctx.translate(-cx, -cy);
     }
     ctx.fillStyle = displayColor(tx.color || '#0f172a');
-    ctx.font = '600 ' + (tx.fontSize || 22) + 'px Inter, sans-serif';
+    ctx.font = textFontString(tx); // v4.22: picked font + bold/italic
     ctx.textBaseline = 'top';
     const lines = String(tx.text).split('\n');
     const lh = (tx.fontSize || 22) * 1.35;
-    lines.forEach((line, i) => { ctx.fillText(line, tx.x + 6, tx.y + 6 + i * lh); });
+    lines.forEach((line, i) => {
+      const y = tx.y + 6 + i * lh;
+      ctx.fillText(line, tx.x + 6, y);
+      if (tx.underline) { // v4.22: canvas has no underline — draw it by hand
+        const wLine = ctx.measureText(line).width;
+        ctx.beginPath();
+        ctx.moveTo(tx.x + 6, y + (tx.fontSize || 22) + 2);
+        ctx.lineTo(tx.x + 6 + wLine, y + (tx.fontSize || 22) + 2);
+        ctx.strokeStyle = displayColor(tx.color || '#0f172a');
+        ctx.lineWidth = Math.max(1, (tx.fontSize || 22) / 16);
+        ctx.stroke();
+      }
+    });
     ctx.restore();
   }
 
@@ -5973,6 +5987,34 @@
     el.style.display = 'flex';
   }
 
+  // ---- v4.22: text fonts & styles (font picker + B / I / U) ----
+  // The five fonts the picker offers. Every family is loaded from Google
+  // Fonts (index.html) in weights 600 + 700, so the board's usual weight
+  // (600) and bold (700) both render in every font. Old text boxes carry
+  // no font fields at all — they fall back to Inter at 600, exactly as
+  // they looked before v4.22.
+  const TEXT_FONTS = [
+    { name: 'Inter', label: 'Inter (Default)', fallback: 'sans-serif' },
+    { name: 'Noto Serif', label: 'Serif', fallback: 'serif' },
+    { name: 'Caveat', label: 'Handwriting', fallback: 'cursive' },
+    { name: 'JetBrains Mono', label: 'Mono', fallback: 'monospace' },
+    { name: 'Hind Siliguri', label: 'Bengali', fallback: 'sans-serif' }
+  ];
+  function textFontEntry(tx) {
+    return TEXT_FONTS.find((f) => f.name === (tx && tx.fontFamily)) || TEXT_FONTS[0];
+  }
+  // CSS family string, e.g. '"Noto Serif", serif' — for canvas + textarea.
+  function textFontCss(tx) {
+    const f = textFontEntry(tx);
+    return '"' + f.name + '", ' + f.fallback;
+  }
+  // Full canvas font string: style + weight + size + family.
+  // Bold off = 600 (the v4.0–v4.21 look, unchanged for old boxes).
+  function textFontString(tx) {
+    return (tx && tx.italic ? 'italic ' : '') + (tx && tx.bold ? 700 : 600) +
+      ' ' + ((tx && tx.fontSize) || 22) + 'px ' + textFontCss(tx);
+  }
+
   // ---- v4.13: floating font-size bar under the selected text box ----
   function ensureTextSizeControls() {
     if (textSizeControlsEl) return textSizeControlsEl;
@@ -5992,9 +6034,34 @@
     el.innerHTML = '<span style="opacity:.8">A</span>' +
       '<button type="button" id="textSizeMinus" title="Smaller text" style="width:24px;height:24px;border-radius:999px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:14px;line-height:1">−</button>' +
       '<input id="textSelSizeInput" type="number" min="12" max="72" value="22" title="Text size in px" style="width:52px;text-align:center;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;padding:2px 4px;font-size:13px">' +
-      '<button type="button" id="textSizePlus" title="Bigger text" style="width:24px;height:24px;border-radius:999px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:14px;line-height:1">+</button>';
+      '<button type="button" id="textSizePlus" title="Bigger text" style="width:24px;height:24px;border-radius:999px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:14px;line-height:1">+</button>' +
+      // v4.22: font picker + B / I / U — same bar, same sync as the size.
+      '<select id="textFontSelInput" title="Font" style="max-width:118px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;padding:2px 4px;font-size:13px;cursor:pointer"></select>' +
+      '<button type="button" id="textBoldBtn" title="Bold" style="width:24px;height:24px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:13px;font-weight:700;line-height:1">B</button>' +
+      '<button type="button" id="textItalicBtn" title="Italic" style="width:24px;height:24px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:13px;font-style:italic;line-height:1">I</button>' +
+      '<button type="button" id="textUnderlineBtn" title="Underline" style="width:24px;height:24px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#f8fafc;cursor:pointer;font-size:13px;text-decoration:underline;line-height:1">U</button>';
     document.body.appendChild(el);
     textSizeControlsEl = el;
+    // v4.22: one option per font, each shown in its own font.
+    const fsel = el.querySelector('#textFontSelInput');
+    TEXT_FONTS.forEach((f) => {
+      const opt = document.createElement('option');
+      opt.value = f.name;
+      opt.textContent = f.label;
+      opt.style.fontFamily = '"' + f.name + '", ' + f.fallback;
+      fsel.appendChild(opt);
+    });
+    fsel.addEventListener('change', () => applyTextStyle({ fontFamily: fsel.value }, true));
+    const toggleStyle = (key, btnId) => {
+      el.querySelector('#' + btnId).addEventListener('click', () => {
+        const obj = (textEditor && textEditor.obj) || (selectedObject && selectedObject.category === 'text' ? findObject('text', selectedObject.id) : null);
+        const cur = obj ? !!obj[key] : !!uiState['text' + key.charAt(0).toUpperCase() + key.slice(1)];
+        applyTextStyle({ [key]: !cur }, true);
+      });
+    };
+    toggleStyle('bold', 'textBoldBtn');
+    toggleStyle('italic', 'textItalicBtn');
+    toggleStyle('underline', 'textUnderlineBtn');
     el.querySelector('#textSizeMinus').addEventListener('click', () => stepTextFontSize(-2));
     el.querySelector('#textSizePlus').addEventListener('click', () => stepTextFontSize(2));
     const inp = el.querySelector('#textSelSizeInput');
@@ -6016,7 +6083,7 @@
     }
     const lines = String(obj.text).split('\n');
     ctx.save();
-    ctx.font = '600 ' + (obj.fontSize || 22) + 'px Inter, sans-serif';
+    ctx.font = textFontString(obj); // v4.22: measure in the picked font/style
     let maxW = 0;
     for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
     ctx.restore();
@@ -6056,6 +6123,69 @@
     textSizeHistoryPushed = false;
   }
 
+  // v4.22: apply font / bold / italic / underline to the selected (or
+  // edited) text box, and remember it as the default for the next box —
+  // the same dual behaviour as the Size control. commit=false: local
+  // preview (first tick banks one undo step). commit=true: sync + save.
+  function applyTextStyle(patch, commit) {
+    const obj = (textEditor && textEditor.obj) || (selectedObject && selectedObject.category === 'text' ? findObject('text', selectedObject.id) : null);
+    if (patch.fontFamily) uiState.textFont = patch.fontFamily;
+    if ('bold' in patch) uiState.textBold = !!patch.bold;
+    if ('italic' in patch) uiState.textItalic = !!patch.italic;
+    if ('underline' in patch) uiState.textUnderline = !!patch.underline;
+    if (!obj) { syncTextStyleControls(); requestRender(); return; }
+    if (!commit && !textSizeHistoryPushed) {
+      pushHistory();
+      textSizeHistoryPushed = true;
+    }
+    Object.assign(obj, patch);
+    remeasureTextObj(obj);
+    if (textEditor && textEditor.obj === obj) applyTextEditorStyle(obj);
+    if (commit) {
+      window.BoardSync.send('text_update', obj);
+      scheduleCloudSave();
+      textSizeHistoryPushed = false;
+    }
+    syncTextStyleControls();
+    requestRender();
+  }
+
+  // v4.22: restyle the open editor textarea to match its text box.
+  function applyTextEditorStyle(obj) {
+    if (!textEditor || !textEditor.textarea) return;
+    const ta = textEditor.textarea;
+    ta.style.fontFamily = textFontCss(obj);
+    ta.style.fontWeight = obj.bold ? '700' : '600';
+    ta.style.fontStyle = obj.italic ? 'italic' : 'normal';
+    ta.style.textDecoration = obj.underline ? 'underline' : 'none';
+  }
+
+  // v4.22: the effective style = the selected box's, else the defaults.
+  // Keeps the panel controls AND the floating bar showing the same thing.
+  function syncTextStyleControls() {
+    const sel = selectedObject && selectedObject.category === 'text'
+      ? findObject('text', selectedObject.id) : null;
+    const eff = sel || {
+      fontFamily: uiState.textFont, bold: uiState.textBold,
+      italic: uiState.textItalic, underline: uiState.textUnderline
+    };
+    const entry = textFontEntry(eff);
+    [['textFontSelect', 'value', entry.name],
+     ['textFontSelInput', 'value', entry.name]].forEach(([id, prop, val]) => {
+      const el = document.getElementById(id);
+      if (el) el[prop] = val;
+    });
+    [['textBoldToggle', 'bold'], ['textItalicToggle', 'italic'], ['textUnderlineToggle', 'underline'],
+     ['textBoldBtn', 'bold'], ['textItalicBtn', 'italic'], ['textUnderlineBtn', 'underline']].forEach(([id, key]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const on = !!eff[key];
+      el.classList.toggle('active', on);
+      el.style.background = on ? '#2563eb' : '';
+      el.style.color = on ? '#ffffff' : '';
+    });
+  }
+
   function positionTextSizeControls() {
     const sel = selectedObject && selectedObject.category === 'text'
       ? findObject('text', selectedObject.id) : null;
@@ -6077,10 +6207,12 @@
     }
     const panel = document.getElementById('textSizeInput');
     if (panel && document.activeElement !== panel) panel.value = String(sel.fontSize || 22);
+    syncTextStyleControls(); // v4.22: font select + B/I/U follow the box
     const rect = canvas.getBoundingClientRect();
     const sx = (sel.x + (sel.w || 120) / 2) * viewport.zoom + viewport.panX;
     const sy = (sel.y + (sel.h || 40)) * viewport.zoom + viewport.panY + 10;
-    el.style.left = Math.max(8, Math.min(window.innerWidth - 190, rect.left + sx - 90)) + 'px';
+    // v4.22: the bar is wider now (font select + B/I/U) — re-centre it.
+    el.style.left = Math.max(8, Math.min(window.innerWidth - 360, rect.left + sx - 170)) + 'px';
     el.style.top = Math.min(window.innerHeight - 50, rect.top + sy) + 'px';
     el.style.display = 'flex';
   }
@@ -6428,7 +6560,9 @@
       obj = {
         id: uid('text'), type: 'text',
         x: Math.round(wx), y: Math.round(wy), w: 260, h: 40, rotation: 0,
-        text: '', color: uiState.textColor, fontSize: uiState.textSize
+        text: '', color: uiState.textColor, fontSize: uiState.textSize,
+        fontFamily: uiState.textFont, bold: uiState.textBold, // v4.22
+        italic: uiState.textItalic, underline: uiState.textUnderline
       };
       board.texts.push(obj);
       selectedObject = { category: 'text', id: obj.id };
@@ -6447,7 +6581,10 @@
     ta.style.width = Math.max(120, obj.w * viewport.zoom) + 'px';
     ta.style.minHeight = Math.max(32, obj.h * viewport.zoom) + 'px';
     ta.style.fontSize = Math.max(12, (obj.fontSize || 22) * viewport.zoom) + 'px';
-    ta.style.fontFamily = 'Inter, sans-serif';
+    ta.style.fontFamily = textFontCss(obj); // v4.22: edit in the picked font
+    ta.style.fontWeight = obj.bold ? '700' : '600';
+    ta.style.fontStyle = obj.italic ? 'italic' : 'normal';
+    ta.style.textDecoration = obj.underline ? 'underline' : 'none';
     ta.style.zIndex = '9999';
     ta.style.background = currentTheme === 'dark' ? '#1e293b' : '#ffffff';
     ta.style.color = currentTheme === 'dark' ? '#f8fafc' : '#0f172a';
@@ -6476,14 +6613,7 @@
       window.BoardSync.send('object_delete', { category: 'text', id: obj.id }); // v4.12 FIX: remove emptied text box on peers
     } else {
       obj.text = val;
-      const lines = val.split('\n');
-      ctx.save();
-      ctx.font = '600 ' + (obj.fontSize || 22) + 'px Inter, sans-serif';
-      let maxW = 0;
-      for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
-      ctx.restore();
-      obj.w = Math.max(120, Math.round(maxW + 24));
-      obj.h = Math.max(32, Math.round(lines.length * (obj.fontSize || 22) * 1.35 + 14));
+      remeasureTextObj(obj); // v4.22: same measuring as the size bar
       selectedObject = { category: 'text', id: obj.id };
       window.BoardSync.send('text_add', obj);
     }
@@ -8025,22 +8155,18 @@
     }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
     if (!text) return;
     pushHistory();
-    const fontSize = uiState.textSize || 22;
-    const lines = text.split('\n');
-    ctx.save();
-    ctx.font = '600 ' + fontSize + 'px Inter, sans-serif';
-    let maxW = 0;
-    for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
-    ctx.restore();
-    const w = Math.max(120, Math.round(maxW + 24));
-    const h = Math.max(32, Math.round(lines.length * fontSize * 1.35 + 14));
     const centre = workingFrameCentre();
     const obj = {
       id: uid('text'), type: 'text',
-      x: Math.round(centre.x - w / 2), y: Math.round(centre.y - h / 2),
-      w: w, h: h, rotation: 0,
-      text: text, color: uiState.textColor, fontSize: fontSize
+      x: Math.round(centre.x), y: Math.round(centre.y),
+      w: 260, h: 40, rotation: 0,
+      text: text, color: uiState.textColor, fontSize: uiState.textSize || 22,
+      fontFamily: uiState.textFont, bold: uiState.textBold, // v4.22
+      italic: uiState.textItalic, underline: uiState.textUnderline
     };
+    remeasureTextObj(obj); // v4.22: measure in the picked font/style
+    obj.x = Math.round(centre.x - obj.w / 2);
+    obj.y = Math.round(centre.y - obj.h / 2);
     board.texts.push(obj);
     selectedObject = { category: 'text', id: obj.id };
     window.BoardSync.send('text_add', obj);
@@ -8208,10 +8334,20 @@
         pctx.translate(-cx, -cy);
       }
       pctx.fillStyle = tx.color || '#0f172a';
-      pctx.font = '600 ' + (tx.fontSize || 22) + 'px sans-serif';
+      pctx.font = textFontString(tx); // v4.22: picked font + bold/italic in the PDF too
       pctx.textBaseline = 'top';
       String(tx.text).split('\n').forEach((line, i) => {
-        pctx.fillText(line, tx.x + 6, tx.y + 6 + i * (tx.fontSize || 22) * 1.35);
+        const y = tx.y + 6 + i * (tx.fontSize || 22) * 1.35;
+        pctx.fillText(line, tx.x + 6, y);
+        if (tx.underline) { // v4.22: underline by hand, like the board
+          const wLine = pctx.measureText(line).width;
+          pctx.beginPath();
+          pctx.moveTo(tx.x + 6, y + (tx.fontSize || 22) + 2);
+          pctx.lineTo(tx.x + 6 + wLine, y + (tx.fontSize || 22) + 2);
+          pctx.strokeStyle = tx.color || '#0f172a';
+          pctx.lineWidth = Math.max(1, (tx.fontSize || 22) / 16);
+          pctx.stroke();
+        }
       });
       pctx.restore();
     }
@@ -9053,6 +9189,34 @@
     });
     const textColor = document.getElementById('textColorPicker');
     if (textColor) textColor.addEventListener('input', (e) => { uiState.textColor = e.target.value; });
+    // v4.22: font picker + B / I / U in the Text Box tab — same dual
+    // behaviour as Size: sets the default for the next box AND live-applies
+    // to the selected/edited box (which also syncs it to students).
+    const textFont = document.getElementById('textFontSelect');
+    if (textFont) {
+      TEXT_FONTS.forEach((f) => {
+        const opt = document.createElement('option');
+        opt.value = f.name;
+        opt.textContent = f.label;
+        opt.style.fontFamily = '"' + f.name + '", ' + f.fallback;
+        textFont.appendChild(opt);
+      });
+      textFont.value = uiState.textFont;
+      textFont.addEventListener('change', () => applyTextStyle({ fontFamily: textFont.value }, true));
+    }
+    const panelToggleStyle = (key, btnId) => {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        const obj = (textEditor && textEditor.obj) || (selectedObject && selectedObject.category === 'text' ? findObject('text', selectedObject.id) : null);
+        const cur = obj ? !!obj[key] : !!uiState['text' + key.charAt(0).toUpperCase() + key.slice(1)];
+        applyTextStyle({ [key]: !cur }, true);
+      });
+    };
+    panelToggleStyle('bold', 'textBoldToggle');
+    panelToggleStyle('italic', 'textItalicToggle');
+    panelToggleStyle('underline', 'textUnderlineToggle');
+    syncTextStyleControls();
     const textSize = document.getElementById('textSizeInput');
     if (textSize) {
       // v4.13: with no text selected this sets the size for the NEXT box
