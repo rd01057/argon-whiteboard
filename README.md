@@ -1,4 +1,9 @@
-# Geometry Whiteboard — Argon v4.20
+# Geometry Whiteboard — Argon v4.21
+
+## v4.21 — what is new (pasted text + pasted images land on the frame, built on v4.20)
+1. **Pasted text now lands on the board** — copying text from anywhere (a book, a website, a document) and pressing Ctrl/Cmd+V used to do nothing, because paste only looked for images. Pasted text now becomes a text box on the board, in the current text size and colour, synced to students and saved to the cloud like any typed text. The font is still Inter — the board has one font and no font picker, so a pasted font cannot carry over; only the words land.
+2. **Pasted things land on the exact frame** — pasted text and pasted/picked images now drop at the centre of the working frame (the frame under the centre of the current view), the same rule shapes and lines have followed since v4.13. With no frame under the view centre they still land at the view centre. Dragged-and-dropped images are unchanged (they land where they are dropped).
+3. Long pasted lines are wrapped at ~70 characters (the board draws one line per line-break and never wraps by itself), and pastes are capped at 2000 characters so one paste cannot flood the room sync.
 
 ## v4.20 — what is new (1 small change, built on v4.19)
 1. **Laser pointer trails last longer** — the red laser trail used to fade out after 1.1 seconds, too quick to read while pointing at something in class. It now lasts ~2 seconds. One named constant (`LASER_TRAIL_MS = 2000`) drives both the point lifetime and the visual fade, so they can never drift apart again. Everything else is v4.19 unchanged.

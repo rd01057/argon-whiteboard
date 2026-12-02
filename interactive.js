@@ -4380,6 +4380,16 @@
       if (files.length) {
         e.preventDefault();
         addImagesFromFiles(files);
+      } else {
+        // v4.21: pasted TEXT lands on the board as a text box, like a
+        // pasted image. The board has one font (Inter) and no font
+        // picker, so a pasted font cannot carry over — the words land,
+        // the font does not. Images still win when both are pasted.
+        const pastedText = e.clipboardData ? (e.clipboardData.getData('text/plain') || '') : '';
+        if (pastedText.trim()) {
+          e.preventDefault();
+          addTextFromPaste(pastedText);
+        }
       }
     });
 
@@ -7970,7 +7980,10 @@
   function addImagesFromFiles(files, centreWorld) {
     const list = Array.from(files || []).filter((f) => f && f.type && f.type.indexOf('image/') === 0);
     if (!list.length) return;
-    const base = centreWorld || viewCentreWorld();
+    // v4.21: with no explicit spot, images land in the working frame
+    // (its centre) — same rule as shapes/lines since v4.13 — else the
+    // view centre. So a pasted image lands on the frame being worked on.
+    const base = centreWorld || workingFrameCentre();
     let done = 0;
     list.forEach((file, idx) => {
       compressImageFile(file).then((compressed) => {
@@ -7984,6 +7997,57 @@
         showToast('Could not add one image — try a JPG or PNG');
       });
     });
+  }
+
+  // v4.21: turn pasted plain text into a text box on the board, centred
+  // on the working frame (same rule as shapes since v4.13) — else the
+  // view centre. Mirrors the textbox tool: same font size/colour, same
+  // width/height measuring, same 'text_add' sync + cloud save. Long
+  // lines are wrapped at ~70 chars (the board draws one line per \n and
+  // never wraps by itself), and pastes are capped at 2000 chars so one
+  // paste cannot flood the room sync.
+  function addTextFromPaste(rawText) {
+    let text = String(rawText || '').replace(/\r\n?/g, '\n');
+    let trimmed = false;
+    if (text.length > 2000) { text = text.slice(0, 2000); trimmed = true; }
+    text = text.split('\n').map((line) => {
+      if (line.length <= 70) return line;
+      const out = [];
+      let rest = line;
+      while (rest.length > 70) {
+        let cut = rest.lastIndexOf(' ', 70);
+        if (cut <= 0) cut = 70;
+        out.push(rest.slice(0, cut));
+        rest = rest.slice(cut).replace(/^ +/, '');
+      }
+      if (rest) out.push(rest);
+      return out.join('\n');
+    }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) return;
+    pushHistory();
+    const fontSize = uiState.textSize || 22;
+    const lines = text.split('\n');
+    ctx.save();
+    ctx.font = '600 ' + fontSize + 'px Inter, sans-serif';
+    let maxW = 0;
+    for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
+    ctx.restore();
+    const w = Math.max(120, Math.round(maxW + 24));
+    const h = Math.max(32, Math.round(lines.length * fontSize * 1.35 + 14));
+    const centre = workingFrameCentre();
+    const obj = {
+      id: uid('text'), type: 'text',
+      x: Math.round(centre.x - w / 2), y: Math.round(centre.y - h / 2),
+      w: w, h: h, rotation: 0,
+      text: text, color: uiState.textColor, fontSize: fontSize
+    };
+    board.texts.push(obj);
+    selectedObject = { category: 'text', id: obj.id };
+    window.BoardSync.send('text_add', obj);
+    scheduleCloudSave();
+    updateReadouts();
+    requestRender();
+    showToast(trimmed ? 'Pasted text (trimmed to 2000 characters)' : 'Pasted text');
   }
 
   function startCropMode() {
