@@ -3,11 +3,11 @@
  * Supports:
  * 1. Infinite-feeling canvas board with per-device zoom (wheel to cursor, 2-finger pinch) & pan
  * 2. Selection tool (move, resize handles, rotate handle, Delete key/button)
- * 3. Pen tab (Pen, Highlighter, Eraser, Measure Line, 5 colours + custom, 3+ widths)
+ * 3. Pen tab (Pen, Highlighter, Eraser, Rubber, Measure Line, 5 colours + custom, 3+ widths)
  * 4. Shapes tab (Rectangle, Ellipse/Circle, Triangle, Diamond with fill, border, width)
  * 5. Lines tab (Straight Line, Arrow with arrowhead, colour & thickness)
  * 6. Geometry Instruments (Protractor with 0-180 & 180-0 + live ray angle, 0-30cm Ruler with mm ticks,
- *    Compass with Needle/Hinge/Pencil + live cm radius + Draw Circle with "r = x cm" label)
+ *    Compass with Needle/Hinge/Pencil + live cm radius (a full circle comes from swinging it 360°)
  * 7. Frames (Mobile 9:16, Desktop 16:9, Custom size, background colour picker, editable title)
  * 8. Top bar live readouts (Protractor angle, Compass radius, Line length) & Clear Drawings
  * 9. v3: Images (+ picker, drag-drop, paste; compressed before sync; move/resize/rotate/crop),
@@ -50,9 +50,11 @@
     textSize: 22,
     textFont: 'Inter', // v4.22: default font for new/pasted text boxes
     textBold: false, textItalic: false, textUnderline: false, // v4.22
-    penSubTool: 'pen',   // 'pen' | 'highlighter' | 'eraser' | 'measure'
+    penSubTool: 'pen',   // 'pen' | 'highlighter' | 'eraser' | 'rubber' | 'measure'
     penColor: '#0f172a',
     penWidth: 2,
+    eraserSize: 4, // v4.24: whole-stroke eraser size — cursor dot is size x 2 px (4 = today's 8 px dot); hit radius = size x 2.5 px
+    rubberSize: 12, // v4.24: partial (rubber) eraser radius in px — the dot shows its footprint (diameter = size x 2)
     shapeType: 'rect',   // 'rect' | 'ellipse' | 'triangle' | 'diamond' | 'trapezium'
     shapeFill: '#dbeafe',
     shapeNoFill: false,
@@ -1489,6 +1491,41 @@
     };
   }
 
+  // ---------------------------------------------------------
+  // v4.24 COMPASS ARC — pure functions, no DOM or board
+  // references, so compass-v424-test.js can extract this block
+  // verbatim between the markers and run it in Node.
+  // @compass-arc-start
+  // Step one arc sweep: given the needle (cx, cy), the radius, the
+  // pencil's angle when the sweep started and the pointer's new angle,
+  // return the stepped points along the arc plus the new angle and how
+  // far was swept. The arc starts exactly at the pencil's angle and
+  // stops where the teacher releases — a 70 deg sweep is a 70 deg arc.
+  function arcSweepStep(cx, cy, r, lastAngle, ang) {
+    let diff = ang - lastAngle;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    const pts = [];
+    if (Math.abs(diff) > 0.001) {
+      const steps = Math.max(1, Math.ceil(Math.abs(diff) / (Math.PI / 60)));
+      for (let i = 1; i <= steps; i++) {
+        const a = lastAngle + (diff * i) / steps;
+        pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+      }
+    }
+    return { points: pts, lastAngle: ang, swept: Math.abs(diff) };
+  }
+  // Pencil-rotate rule: rotating the pencil must not wobble the radius.
+  // While the pointer stays within 12 px of the radius at drag start,
+  // the radius is preserved and only the angle changes; a clear
+  // inward/outward move latches radial mode and the radius follows the
+  // pointer for the rest of the drag. Returns the radius to use.
+  function compassPencilRadius(curR, startR, radial, d) {
+    if (!radial && Math.abs(d - startR) > 12) radial = true;
+    return { radius: radial ? d : curR, radial: radial };
+  }
+  // @compass-arc-end
+
   // Is the point on the ruler's top measuring edge? Returns the snapped edge point + axis.
   function rulerEdgeInfo(wx, wy) {
     const ruler = board.instruments.ruler;
@@ -1524,22 +1561,17 @@
   function hitTestInstruments(wx, wy) {
     const hitR = 18 / viewport.zoom;
 
-    // 1. Compass handles (Hinge, Pencil, Needle, Draw Circle button)
+    // 1. Compass handles (Hinge, Pencil, Needle)
     const comp = board.instruments.compass;
     if (comp.visible) {
       const hinge = getCompassHinge(comp);
-      // Draw Circle button sits 28px above the hinge
-      const btnX = hinge.x;
-      const btnY = hinge.y - 32;
-      if (Math.abs(wx - btnX) <= 46 && Math.abs(wy - btnY) <= 14) {
-        return { type: 'compass_draw_btn', inst: comp };
-      }
       if (dist(wx, wy, comp.px, comp.py) <= hitR * 1.2) {
         return { type: 'compass_pencil', inst: comp };
       }
       // Swing-to-draw handle sits beyond the pencil along the leg
+      // (v4.24: hit area enlarged to hitR x 2, so the sweep is easy to start)
       const drawDot = getCompassDrawDot(comp);
-      if (dist(wx, wy, drawDot.x, drawDot.y) <= hitR * 1.2) {
+      if (dist(wx, wy, drawDot.x, drawDot.y) <= hitR * 2) {
         return { type: 'compass_draw', inst: comp };
       }
       if (dist(wx, wy, comp.nx, comp.ny) <= hitR * 1.2) {
@@ -1676,8 +1708,8 @@
     return null;
   }
 
-  function hitTestBoardObjects(wx, wy) {
-    const tol = 10 / viewport.zoom;
+  function hitTestBoardObjects(wx, wy, tolOverride) {
+    const tol = tolOverride !== undefined ? tolOverride : 10 / viewport.zoom;
 
     // v4.11: 3D shapes FIRST — a click on a 3D shape must select the shape,
     // even where pen strokes or text lie over it. Before, strokes/text/lines
@@ -1785,33 +1817,6 @@
       return snappedWorld;
     }
     return { x: wx, y: wy };
-  }
-
-  // ---------------------------------------------------------
-  // COMPASS "DRAW CIRCLE" ACTION
-  // ---------------------------------------------------------
-  function drawCompassCircleAction() {
-    pushHistory(); // v4.12 FIX: make Draw Compass Circle undoable
-    const comp = board.instruments.compass;
-    const rPx = dist(comp.nx, comp.ny, comp.px, comp.py);
-    const rCm = rPx / PX_PER_CM;
-    const circleObj = {
-      id: uid('circle'),
-      kind: 'circle',
-      cx: comp.nx,
-      cy: comp.ny,
-      r: rPx,
-      rCm: Number(rCm.toFixed(2)),
-      color: comp.color || uiState.penColor || '#dc2626',
-      width: uiState.penWidth, // v4.10: was a fixed 2.5 — now follows the Thickness slider
-      label: 'r = ' + rCm.toFixed(1) + ' cm'
-    };
-    board.strokes.push(circleObj);
-    window.BoardSync.send('stroke_add', circleObj);
-    scheduleCloudSave();
-    updateReadouts();
-    requestRender();
-    showToast('Drew circle (' + circleObj.label + ')');
   }
 
   // Stamp Protractor Ray Line Action
@@ -2709,7 +2714,7 @@
 
     // v4.10: no locus circle — the compass used to draw a faint dashed circle
     // the moment it appeared, which Rahul did not want. A circle appears only
-    // when he swings the compass or taps Draw Compass Circle.
+    // when he swings the compass a full 360°.
     // Radius line between needle and pencil
     ctx.save();
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
@@ -2759,7 +2764,7 @@
 
     // Hinge crown (draggable whole-compass mover)
     ctx.textAlign = 'center'; // v4.23: the old needle-tip block set this;
-    ctx.textBaseline = 'middle'; // the ✥ / ↻ / button / radius texts below rely on it.
+    ctx.textBaseline = 'middle'; // the ✥ / ↻ / radius texts below rely on it.
     ctx.fillStyle = '#1e293b';
     ctx.beginPath();
     ctx.arc(hinge.x, hinge.y, 13, 0, Math.PI * 2);
@@ -2783,19 +2788,6 @@
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 11px Inter, sans-serif';
     ctx.fillText('↻', drawDot.x, drawDot.y);
-
-    // Floating "Draw circle (r = X.X cm)" button above hinge
-    const btnW = 92;
-    const btnH = 24;
-    const btnX = hinge.x - btnW / 2;
-    const btnY = hinge.y - 44;
-    ctx.fillStyle = '#dc2626';
-    ctx.beginPath();
-    ctx.roundRect(btnX, btnY, btnW, btnH, 12);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '600 11px Inter, sans-serif';
-    ctx.fillText('◯ Draw Circle', hinge.x, btnY + btnH / 2);
 
     // Live radius badge at midpoint between needle and pencil
     const mx = (comp.nx + comp.px) / 2;
@@ -3271,8 +3263,79 @@
     };
   }
 
+  // v4.24: whole-stroke eraser hit radius = eraserSize x 2.5, so the
+  // default size 4 keeps today's 10 px tolerance (and the 8 px dot).
+  const ERASER_HIT_PER_SIZE = 2.5;
+
+  // ---------------------------------------------------------
+  // v4.24 PARTIAL (RUBBER) ERASE — pure functions, no DOM or
+  // board references, so eraser-v424-test.js can extract this
+  // block verbatim between the markers and run it in Node.
+  // A freehand stroke is a polyline of points; the rubber erases
+  // along the pointer segment (last pos -> current pos), so fast
+  // drags leave no gaps. Points within the radius of that segment
+  // are removed, and a stroke segment passing within the radius
+  // cuts the stroke there — the surviving runs become separate
+  // strokes (same colour/width), so the untouched part stays.
+  // @rubber-erase-start
+  function rubberPointToSegmentDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const l2 = dx * dx + dy * dy;
+    if (l2 === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+  function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+    const d1 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+    const d2 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+    const d3 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const d4 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+    return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  }
+  function segmentSegmentDist(ax, ay, bx, by, cx, cy, dx, dy) {
+    // Distance between segments AB and CD (0 when they cross/touch).
+    // Otherwise the closest endpoint-to-segment distance decides.
+    if (segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy)) return 0;
+    return Math.min(
+      rubberPointToSegmentDist(ax, ay, cx, cy, dx, dy),
+      rubberPointToSegmentDist(bx, by, cx, cy, dx, dy),
+      rubberPointToSegmentDist(cx, cy, ax, ay, bx, by),
+      rubberPointToSegmentDist(dx, dy, ax, ay, bx, by)
+    );
+  }
+  // Split one stroke's points by one erase segment. Returns the
+  // surviving runs (each an array of points); a run of 1 point stays
+  // as a dot, exactly as the pen draws a single-point stroke. A stroke
+  // the erase never touches comes back as a single run of all points.
+  function splitStrokeByErase(points, ex1, ey1, ex2, ey2, radius) {
+    const n = points.length;
+    if (n === 0) return [];
+    const keep = new Array(n).fill(true);
+    const cutAfter = new Array(n).fill(false);
+    for (let i = 0; i < n; i++) {
+      if (rubberPointToSegmentDist(points[i].x, points[i].y, ex1, ey1, ex2, ey2) <= radius) keep[i] = false;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (segmentSegmentDist(points[i].x, points[i].y, points[i + 1].x, points[i + 1].y, ex1, ey1, ex2, ey2) <= radius) cutAfter[i] = true;
+    }
+    const runs = [];
+    let run = [];
+    for (let i = 0; i < n; i++) {
+      if (keep[i]) run.push(points[i]);
+      if (i === n - 1 || !keep[i] || cutAfter[i]) {
+        if (run.length >= 1) runs.push(run);
+        run = [];
+      }
+    }
+    return runs;
+  }
+  // @rubber-erase-end
+
   function eraseAtWorldPoint(wx, wy) {
-    const hit = hitTestBoardObjects(wx, wy);
+    // v4.24: the whole-stroke eraser's hit radius follows its size slider
+    // (default size 4 -> 10 px, exactly today's tolerance).
+    const hit = hitTestBoardObjects(wx, wy, (uiState.eraserSize || 4) * ERASER_HIT_PER_SIZE / viewport.zoom);
     if (!hit) return;
     if (hit.category === 'stroke') {
       board.strokes = board.strokes.filter((s) => s.id !== hit.id);
@@ -3291,6 +3354,45 @@
       window.BoardSync.send('object_delete', { category: 'text', id: hit.id });
       requestRender();
     }
+  }
+
+  // v4.24: partial (rubber) erase — apply one erase segment (last pointer
+  // pos -> current pos) to the board's freehand strokes. Only strokes with
+  // a points array are touched (freehand + highlighter); lines, shapes,
+  // text and images are the whole-stroke eraser's job. Local only — the
+  // net result is synced once, on pointer-up (see endPointerInteraction).
+  // Returns true when anything changed.
+  function rubberEraseSegment(x1, y1, x2, y2) {
+    const radius = (uiState.rubberSize || 12) / viewport.zoom;
+    let changed = false;
+    const next = [];
+    for (const st of board.strokes) {
+      if (!st.points || !st.points.length || st.kind === 'circle' || st.kind === 'measure') {
+        next.push(st);
+        continue;
+      }
+      const runs = splitStrokeByErase(st.points, x1, y1, x2, y2, radius);
+      if (runs.length === 1 && runs[0].length === st.points.length) {
+        next.push(st); // untouched — keep the original object (and id)
+        continue;
+      }
+      changed = true;
+      for (const run of runs) {
+        next.push({
+          id: uid('stroke'),
+          kind: st.kind || 'freehand',
+          isHighlighter: !!st.isHighlighter,
+          color: st.color,
+          width: st.width,
+          points: run
+        });
+      }
+    }
+    if (changed) {
+      board.strokes = next;
+      requestRender();
+    }
+    return changed;
   }
 
   function startPointerInteraction(sx, sy, isMiddleOrSpace) {
@@ -3350,13 +3452,15 @@
     const instHit = hitTestInstruments(wx, wy);
     if (instHit) {
       multiActive = false; multiSelection = []; // v4.4: instruments are never part of a multi-selection
-      if (instHit.type === 'compass_draw_btn') {
-        drawCompassCircleAction();
-        return;
-      }
       if (instHit.type === 'compass_pencil') {
         selectedObject = { category: 'instrument', id: 'inst_compass' };
-        interaction = { type: 'compass_pencil' };
+        const comp0 = board.instruments.compass;
+        interaction = {
+          type: 'compass_pencil',
+          // v4.24: radius at drag start + radial latch for the rotate rule
+          startR: dist(comp0.nx, comp0.ny, comp0.px, comp0.py),
+          radial: false
+        };
         updateReadouts();
         requestRender();
         return;
@@ -3635,6 +3739,22 @@
         eraseAtWorldPoint(wx, wy);
         return;
       }
+      // v4.24: partial (rubber) eraser — the pushHistory() above covers
+      // the whole drag, so one Undo restores everything it rubs out.
+      // A tap erases the spot under the pointer (zero-length segment).
+      if (uiState.penSubTool === 'rubber') {
+        interaction = {
+          type: 'rubber',
+          lastX: wx,
+          lastY: wy,
+          // ids on the board when the drag started — the release sync
+          // diffs against this (deletes for vanished originals, adds for
+          // the surviving pieces). Intermediate pieces were never sent.
+          startStrokeIds: new Set(board.strokes.map((s) => s.id))
+        };
+        rubberEraseSegment(wx, wy, wx, wy);
+        return;
+      }
       if (uiState.penSubTool === 'measure') {
         const snapPt = maybeSnapToRulerEdge(wx, wy);
         interaction = {
@@ -3875,12 +3995,19 @@
     // Instrument interactions
     if (interaction.type === 'compass_pencil') {
       const comp = board.instruments.compass;
-      // Enforce reasonable min/max compass opening (1 cm to 16 cm)
+      // v4.24: rotating the pencil must not wobble the radius — mostly-
+      // tangential movement rotates only (radius preserved); a clear
+      // inward/outward move latches radial mode and the radius follows
+      // the pointer. Min/max opening stays 0.8–16 cm as before.
+      if (interaction.startR === undefined) interaction.startR = dist(comp.nx, comp.ny, comp.px, comp.py);
       const d = dist(comp.nx, comp.ny, wx, wy);
-      const clampedD = Math.max(PX_PER_CM * 0.8, Math.min(PX_PER_CM * 16, d));
+      const curR = dist(comp.nx, comp.ny, comp.px, comp.py);
+      const rr = compassPencilRadius(curR, interaction.startR, interaction.radial, d);
+      interaction.radial = rr.radial;
+      const newR = Math.max(PX_PER_CM * 0.8, Math.min(PX_PER_CM * 16, rr.radius));
       const ang = Math.atan2(wy - comp.ny, wx - comp.nx);
-      comp.px = comp.nx + Math.cos(ang) * clampedD;
-      comp.py = comp.ny + Math.sin(ang) * clampedD;
+      comp.px = comp.nx + Math.cos(ang) * newR;
+      comp.py = comp.ny + Math.sin(ang) * newR;
       window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
       updateReadouts();
       requestRender();
@@ -3920,20 +4047,14 @@
       const dy = wy - interaction.cy;
       if (Math.hypot(dx, dy) < 5) return;
       const ang = Math.atan2(dy, dx);
-      let diff = ang - interaction.lastAngle;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      if (Math.abs(diff) > 0.001) {
-        const steps = Math.max(1, Math.ceil(Math.abs(diff) / (Math.PI / 60)));
-        for (let i = 1; i <= steps; i++) {
-          const a = interaction.lastAngle + (diff * i) / steps;
-          interaction.preview.points.push({
-            x: interaction.cx + Math.cos(a) * interaction.r,
-            y: interaction.cy + Math.sin(a) * interaction.r
-          });
-        }
-        interaction.lastAngle = ang;
-        interaction.sweep += Math.abs(diff);
+      // v4.24: arc stepping lives in arcSweepStep (pure, tested) — the sweep
+      // starts exactly at the pencil's angle at press-down and stops where
+      // the teacher releases, so a 70 deg sweep is a 70 deg arc, not a circle.
+      const step = arcSweepStep(interaction.cx, interaction.cy, interaction.r, interaction.lastAngle, ang);
+      if (step.points.length) {
+        interaction.preview.points.push(...step.points);
+        interaction.lastAngle = step.lastAngle;
+        interaction.sweep += step.swept;
         comp.px = interaction.cx + Math.cos(ang) * interaction.r;
         comp.py = interaction.cy + Math.sin(ang) * interaction.r;
         window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
@@ -4196,6 +4317,15 @@
       return;
     }
 
+    // v4.24: partial (rubber) erase — erase along the pointer segment so
+    // fast drags leave no gaps; the stroke splits live on this device.
+    if (interaction.type === 'rubber') {
+      rubberEraseSegment(interaction.lastX, interaction.lastY, wx, wy);
+      interaction.lastX = wx;
+      interaction.lastY = wy;
+      return;
+    }
+
     // Drawing freehand stroke or measure line
     if (interaction.type === 'draw_stroke') {
       const p = interaction.preview;
@@ -4363,6 +4493,18 @@
       board.lines.push(act.preview);
       selectedObject = { category: 'line', id: act.preview.id };
       window.BoardSync.send('line_add', act.preview);
+    } else if (act.type === 'rubber' && act.startStrokeIds) {
+      // v4.24: sync the net result of the rubber drag. Deletes first for
+      // the originals that are gone, then stroke_add for the surviving
+      // pieces — no id is ever both deleted and added, and intermediate
+      // pieces (created and re-rubbed mid-drag) were never sent at all.
+      const nowIds = new Set(board.strokes.map((s) => s.id));
+      for (const id of act.startStrokeIds) {
+        if (!nowIds.has(id)) window.BoardSync.send('object_delete', { category: 'stroke', id });
+      }
+      for (const st of board.strokes) {
+        if (!act.startStrokeIds.has(st.id)) window.BoardSync.send('stroke_add', st);
+      }
     }
     // (v4.19: the old 'ruler_line' branch that lived here was dead code —
     // the startsWith('ruler_') branch above caught it first. It now sits
@@ -4835,7 +4977,9 @@
   // cursor. Colour follows the theme.
   // v4.10: the dot follows the thickness — diameter = active stroke width x 2
   // (default penWidth 2 -> 4px dot), capped at 32px. The highlighter
-  // uses penWidth x 4.2, measure uses penWidth; the eraser keeps the 8px dot.
+  // uses penWidth x 4.2, measure uses penWidth; v4.24: the eraser dot
+  // follows eraserSize (default 4 -> the 8 px dot it always had) and the
+  // rubber dot is its footprint (diameter = rubberSize x 2).
   let cachedPenCursorKey = '';
   let cachedPenCursorVal = 'crosshair';
   function penDotCursor() {
@@ -4846,7 +4990,8 @@
     const color = currentTheme === 'dark' ? '#ffffff' : '#000000';
     let w = uiState.penWidth || 2;
     if (uiState.penSubTool === 'highlighter') w = w * 4.2;
-    if (uiState.penSubTool === 'eraser') w = 4;
+    if (uiState.penSubTool === 'eraser') w = uiState.eraserSize || 4;
+    if (uiState.penSubTool === 'rubber') w = uiState.rubberSize || 12;
     const d = Math.max(4, Math.min(32, Math.round(w * 2)));
     const key = color + '_' + d;
     if (key === cachedPenCursorKey) return cachedPenCursorVal;
@@ -6467,6 +6612,11 @@
     scheduleCloudSave(); // v4.12 FIX: persist single-object delete to cloud & IndexedDB
     updateReadouts();
     requestRender();
+    // v4.24: ruler-ghost fix — after deleting an instrument, repaint
+    // synchronously too. The delete only asked for a rAF repaint, and a
+    // missed rAF frame left the instrument's shadow on the board until
+    // the next click. renderBoard() is in the same scope (defined above).
+    if (category === 'instrument') renderBoard();
     showToast('Removed selected item');
   }
 
@@ -6851,6 +7001,27 @@
       });
     }
 
+    // v4.24: whole-stroke eraser + rubber size sliders. Each eraser keeps
+    // its own size; the cursor dot follows the active one (updateCursorStyle).
+    const eraserSizeSlider = document.getElementById('eraserSizeSlider');
+    const eraserSizeReadout = document.getElementById('eraserSizeReadout');
+    if (eraserSizeSlider) {
+      eraserSizeSlider.addEventListener('input', () => {
+        uiState.eraserSize = parseFloat(eraserSizeSlider.value) || 4;
+        if (eraserSizeReadout) eraserSizeReadout.textContent = uiState.eraserSize + ' px';
+        updateCursorStyle();
+      });
+    }
+    const rubberSizeSlider = document.getElementById('rubberSizeSlider');
+    const rubberSizeReadout = document.getElementById('rubberSizeReadout');
+    if (rubberSizeSlider) {
+      rubberSizeSlider.addEventListener('input', () => {
+        uiState.rubberSize = parseFloat(rubberSizeSlider.value) || 12;
+        if (rubberSizeReadout) rubberSizeReadout.textContent = uiState.rubberSize + ' px';
+        updateCursorStyle();
+      });
+    }
+
     // Snap to Ruler edge checkbox
     const chkSnapRuler = document.getElementById('chkSnapRuler');
     if (chkSnapRuler) {
@@ -7136,7 +7307,6 @@
     const btnToggleProtractor = document.getElementById('btnToggleProtractor');
     const btnToggleRuler = document.getElementById('btnToggleRuler');
     const btnToggleCompass = document.getElementById('btnToggleCompass');
-    const btnCompassDrawCircle = document.getElementById('btnCompassDrawCircle');
     const btnStampProtractorRay = document.getElementById('btnStampProtractorRay');
 
     if (btnToggleProtractor) {
@@ -7170,16 +7340,6 @@
         scheduleCloudSave();
         updateReadouts();
         requestRender();
-      });
-    }
-    if (btnCompassDrawCircle) {
-      btnCompassDrawCircle.addEventListener('click', () => {
-        if (!board.instruments.compass.visible) {
-          board.instruments.compass.visible = true;
-          placeInstrumentInWorkingFrame('compass');
-          window.BoardSync.send('instrument_update', { key: 'compass', state: board.instruments.compass });
-        }
-        drawCompassCircleAction();
       });
     }
     if (btnStampProtractorRay) {

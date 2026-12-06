@@ -1,4 +1,10 @@
-# Geometry Whiteboard — Argon v4.23
+# Geometry Whiteboard — Argon v4.24
+
+## v4.24 — what is new (two erasers with sliders, Draw Circle removed, compass arc start-angle, ruler-ghost fix, built on v4.23)
+1. **Two erasers, each with its own size slider** — the Pen tab now has an Eraser (whole-stroke, as before: tap or drag deletes the whole stroke/shape/text/line) and a new Rubber (a real rubber: it erases only the part of a stroke you rub, the rest of the stroke stays, split into the surviving pieces). Both have a size slider next to the pen Size slider; the eraser keeps its default 8 px dot and 10 px hit radius, the rubber's dot shows its footprint.
+2. **Draw Circle is gone** — the compass no longer has the "◯ Draw Circle" button (canvas or toolbar). A full circle still comes from swinging the compass 360° with the ↻ handle. Everything else on the compass is unchanged: hinge, needle, pencil, radius badge, draw-dot.
+3. **Compass arc starts where you put the pencil** — rotating the pencil no longer wobbles the radius (mostly-tangential movement rotates only; a clear inward/outward move changes the radius), and the ↻ handle's hit area is bigger, so the sweep is easy to start. The arc starts exactly at the pencil's angle and stops where you release — a 70° sweep is a 70° arc.
+4. **Ruler ghost fixed** — deleting an instrument (e.g. select the ruler, Backspace) now repaints the board synchronously as well as asking for a frame, so a missed repaint can no longer leave the ruler's shadow behind until the next click.
 
 ## v4.23 — what is new (class tabs sync to students + sharp compass tips, built on v4.22)
 1. **Class tabs sync** — the tab list (names + which tab is active) is now sent to every device in the room. When the teacher creates a new class tab, renames one, closes one, or switches tabs, the students' phones follow to the same tab. Before v4.23 the tab list lived only in the teacher's browser (localStorage) and tab switches were per-device by design, so a new class never appeared on student phones at all.
@@ -56,7 +62,7 @@
    - **Preserved Teacher badge in header (`sync.js`)**: `updateStatusUI()` now updates `#activeRoomLabel`'s text node without wiping the nested `#teacherBadge` element when connecting or joining a room.
    - **Image geometry-only payload on drag release & multi-move (`interactive.js`)**: `endPointerInteraction()` and `move_multi` now use `updatePayloadFor(category, obj)` so releasing a dragged/resized/rotated image (>96 KB data URL) sends lightweight geometry metadata instead of exceeding the 256 KB Supabase Broadcast cap.
    - **Paced chunked image transfer (`interactive.js`)**: `sendChunked()` now paces outgoing 32 KB chunks at 24 ms intervals (and raises client `eventsPerSecond` to 45) so 600 KB–1 MB photos never trigger WebSocket token-bucket drops.
-   - **Cloud & IndexedDB persistence on all mutations (`interactive.js`)**: `deleteSelectedObject()`, `addFrameToBoard()`, `insertShapeCentered()`, `insertLineCentered()`, `clearDrawingsOnly()`, `addImageObject()`, `drawCompassCircleAction()`, and `stampProtractorRayAction()` now all trigger `scheduleCloudSave()` and `pushHistory()`.
+   - **Cloud & IndexedDB persistence on all mutations (`interactive.js`)**: `deleteSelectedObject()`, `addFrameToBoard()`, `insertShapeCentered()`, `insertLineCentered()`, `clearDrawingsOnly()`, `addImageObject()`, and `stampProtractorRayAction()` now all trigger `scheduleCloudSave()` and `pushHistory()`.
    - **3D solids included in empty-board guard, Fit-to-Screen, and PDF export (`interactive.js`)**: `hasContent` in `loadCloudBoard()` / `restoreFromLocalBackup()` now checks `board.shapes3d.length`; `fitBoardToScreen()` includes `shapes3d`, `texts`, and `images`; and `drawContentForPdf()` renders 3D shapes and unfolded nets into the exported PDF.
 2. **Smoothness & 60fps Canvas Optimizations**:
    - **Cached canvas bounding rect**: Eliminated synchronous `canvas.getBoundingClientRect()` layout reflows on every `mousemove` and `wheel` tick by caching the rect and refreshing on `resize`, `ResizeObserver`, and `visualViewport` events.
@@ -115,10 +121,9 @@
 3. **Pen dot cursor follows the thickness** — dot diameter = stroke width
    × 2, capped at 32px (default 4 px → 8px, as before); highlighter × 4.2.
    Colour still follows the theme.
-4. **Compass: no automatic circle, thickness follows the slider** — adding
+4. **Compass: no automatic circle** — adding
    the compass no longer draws a faint locus circle; a circle appears only
-   when swung or via "Draw Compass Circle", and that circle's thickness now
-   follows the pen Thickness slider. Compass colour still borrows the pen
+   when swung a full 360°. Compass colour still borrows the pen
    colour (no separate control).
 5. **Ruler selection outline uses the ruler's own pivot** (top-left corner,
    not the bounds centre), so the dashed box sits exactly on the ruler at
