@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Argon v4.24 -->
+<!-- Argon v4.25 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -513,6 +513,7 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <button type="button" data-pen-sub="laser" class="subtool-btn" title="Live Laser Pointer — trails fade out automatically and sync to students (L)">🔴 Laser</button>
           <button type="button" data-pen-sub="eraser" class="subtool-btn" title="Stroke / Object Eraser (E) — deletes a whole stroke">⌫ Eraser</button>
           <button type="button" data-pen-sub="rubber" class="subtool-btn" title="Rubber — erase only the part you rub (real eraser)">🧽 Rubber</button>
+          <button type="button" data-pen-sub="lasso" class="subtool-btn" title="Lasso — draw a loop around things to select them together">🪢 Lasso</button>
           <button type="button" data-pen-sub="measure" class="subtool-btn" title="Draw Measured Segment in cm">📏 Measure (cm)</button>
         </div>
 
@@ -537,17 +538,13 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <span id="penThicknessReadout" class="font-semibold text-slate-800 dark:text-slate-100 w-9 tabular-nums">2 px</span>
         </label>
 
-        <!-- v4.24: Eraser + Rubber size sliders -->
+        <!-- v4.25: ONE shared size slider for Eraser + Rubber — it follows
+             the selected eraser tool (label, range and value swap with it);
+             each tool remembers its own size. -->
         <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300" aria-label="Eraser Size">
-          <span class="font-medium">Eraser:</span>
-          <input type="range" id="eraserSizeSlider" min="2" max="20" step="1" value="4" class="w-20 cursor-pointer accent-blue-600" title="Whole-stroke eraser size (hit radius)" />
-          <span id="eraserSizeReadout" class="font-semibold text-slate-800 dark:text-slate-100 w-9 tabular-nums">4 px</span>
-        </label>
-
-        <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300" aria-label="Rubber Size">
-          <span class="font-medium">Rubber:</span>
-          <input type="range" id="rubberSizeSlider" min="4" max="40" step="1" value="12" class="w-20 cursor-pointer accent-blue-600" title="Rubber eraser radius in px" />
-          <span id="rubberSizeReadout" class="font-semibold text-slate-800 dark:text-slate-100 w-9 tabular-nums">12 px</span>
+          <span class="font-medium" id="sharedEraserSizeLabel">Eraser:</span>
+          <input type="range" id="sharedEraserSizeSlider" min="2" max="20" step="1" value="4" class="w-20 cursor-pointer accent-blue-600" title="Size of the selected eraser (Eraser 2–20, Rubber 4–40)" />
+          <span id="sharedEraserSizeReadout" class="font-semibold text-slate-800 dark:text-slate-100 w-9 tabular-nums">4 px</span>
         </label>
 
         <label class="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer ml-1">
@@ -643,6 +640,13 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <span>×</span>
           <input type="number" id="frameCustomHInput" value="450" min="160" max="2400" class="w-16 px-1.5 py-0.5 text-xs border border-slate-300 rounded" title="Custom Frame Height" />
           <button type="button" id="btnAddFrameCustom" class="subtool-btn">+ Add</button>
+        </div>
+
+        <!-- v4.25: add N frames at once, stacked vertically -->
+        <div class="flex items-center gap-1 text-xs text-slate-700 dark:text-slate-300">
+          <span>Add multiple:</span>
+          <input type="number" id="frameCountInput" value="5" min="1" max="20" class="w-14 px-1.5 py-0.5 text-xs border border-slate-300 rounded" title="How many frames to add, stacked vertically (1–20)" />
+          <button type="button" id="btnAddFramesMultiple" class="subtool-btn">+ Add</button>
         </div>
 
         <div class="h-4 w-px bg-slate-300 dark:bg-slate-700"></div>

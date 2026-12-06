@@ -3,7 +3,7 @@
  * Supports:
  * 1. Infinite-feeling canvas board with per-device zoom (wheel to cursor, 2-finger pinch) & pan
  * 2. Selection tool (move, resize handles, rotate handle, Delete key/button)
- * 3. Pen tab (Pen, Highlighter, Eraser, Rubber, Measure Line, 5 colours + custom, 3+ widths)
+ * 3. Pen tab (Pen, Highlighter, Eraser, Rubber, Lasso, Measure Line, 5 colours + custom, 3+ widths)
  * 4. Shapes tab (Rectangle, Ellipse/Circle, Triangle, Diamond with fill, border, width)
  * 5. Lines tab (Straight Line, Arrow with arrowhead, colour & thickness)
  * 6. Geometry Instruments (Protractor with 0-180 & 180-0 + live ray angle, 0-30cm Ruler with mm ticks,
@@ -50,11 +50,12 @@
     textSize: 22,
     textFont: 'Inter', // v4.22: default font for new/pasted text boxes
     textBold: false, textItalic: false, textUnderline: false, // v4.22
-    penSubTool: 'pen',   // 'pen' | 'highlighter' | 'eraser' | 'rubber' | 'measure'
+    penSubTool: 'pen',   // 'pen' | 'highlighter' | 'eraser' | 'rubber' | 'lasso' | 'measure'
     penColor: '#0f172a',
     penWidth: 2,
     eraserSize: 4, // v4.24: whole-stroke eraser size — cursor dot is size x 2 px (4 = today's 8 px dot); hit radius = size x 2.5 px
     rubberSize: 12, // v4.24: partial (rubber) eraser radius in px — the dot shows its footprint (diameter = size x 2)
+    lastEraserTool: 'eraser', // v4.25: which eraser the ONE shared size slider edits when a non-eraser tool is active
     shapeType: 'rect',   // 'rect' | 'ellipse' | 'triangle' | 'diamond' | 'trapezium'
     shapeFill: '#dbeafe',
     shapeNoFill: false,
@@ -181,6 +182,7 @@
   let multiSelection = []; // [{category, id}] in marquee order
   let multiActive = false; // true only after a marquee completes; single clicks clear it
   let marquee = null; // {x1,y1,x2,y2} world coords while a marquee drag is in progress
+  let lasso = null; // v4.25: [{x,y}] world coords while a lasso drag is in progress
   const UNLOCK_HOLD_MS = 1000; // v4.4: was 3000
   let frameMenuTargets = null; // v4.4: frames the frame menu applies to (single frame or whole selection)
   let interaction = null;    // current pointer/touch action
@@ -1977,6 +1979,9 @@
     // 10a2. v4.4 marquee selection box while dragging
     drawMarquee();
 
+    // 10a3. v4.25 lasso loop while dragging
+    drawLasso();
+
     // 10b. Crop-mode rectangle (v3)
     if (cropMode) {
       ctx.save();
@@ -2966,6 +2971,73 @@
     for (const st of board.strokes) tryAdd('stroke', st);
     return list;
   }
+  // v4.25 LASSO SELECTION — pure functions, no DOM or board references,
+  // so lasso-v425-test.js can extract this block verbatim and run it in
+  // Node. A lasso selects by CENTRE: an object is in when the centre of
+  // its bounds falls inside the loop (a long stroke's centre can sit
+  // outside a loop that crosses it — that is the honest rule, same as
+  // "the thing you circled").
+  // @lasso-select-start
+  // Ray casting: a point is inside when a ray from it crosses the polygon
+  // an odd number of times. A point exactly on the loop's edge counts as
+  // inside (checked first, per segment) — circling a thing so its centre
+  // lands on your line still selects it.
+  function pointInPolygon(px, py, poly) {
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      const cross = (px - xi) * (yj - yi) - (py - yi) * (xj - xi);
+      if (Math.abs(cross) < 1e-9 &&
+          px >= Math.min(xi, xj) - 1e-9 && px <= Math.max(xi, xj) + 1e-9 &&
+          py >= Math.min(yi, yj) - 1e-9 && py <= Math.max(yi, yj) + 1e-9) return true;
+    }
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  // Is the centre of these bounds inside the loop? Needs 3+ points —
+  // a 2-point "loop" is a line, not an enclosure.
+  function lassoContainsCentre(bounds, poly) {
+    if (!bounds || !poly || poly.length < 3) return false;
+    return pointInPolygon(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2, poly);
+  }
+  // @lasso-select-end
+  // Same object set as the marquee (frames, shapes, 3D shapes, images,
+  // texts, lines, strokes) — instruments are never selectable, same as
+  // the marquee. Order matches collectMarqueeSelection.
+  function collectLassoSelection(poly) {
+    const list = [];
+    const tryAdd = (category, obj) => {
+      if (!obj) return;
+      if (lassoContainsCentre(getObjectBounds(category, obj), poly)) list.push({ category: category, id: obj.id });
+    };
+    for (const fr of board.frames) tryAdd('frame', fr);
+    for (const sh of board.shapes) tryAdd('shape', sh);
+    for (const s3 of (board.shapes3d || [])) tryAdd('shape3d', s3); // v4.10
+    for (const im of board.images) tryAdd('image', im);
+    for (const tx of (board.texts || [])) tryAdd('text', tx);
+    for (const ln of board.lines) tryAdd('line', ln);
+    for (const st of board.strokes) tryAdd('stroke', st);
+    return list;
+  }
+  function drawLasso() {
+    if (!lasso || lasso.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = '#2563eb';
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+    ctx.lineWidth = 1.5 / viewport.zoom;
+    ctx.setLineDash([6 / viewport.zoom, 4 / viewport.zoom]);
+    ctx.beginPath();
+    ctx.moveTo(lasso[0].x, lasso[0].y);
+    for (let i = 1; i < lasso.length; i++) ctx.lineTo(lasso[i].x, lasso[i].y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
   function drawMarquee() {
     if (!marquee) return;
     const x = Math.min(marquee.x1, marquee.x2), y = Math.min(marquee.y1, marquee.y2);
@@ -3733,6 +3805,18 @@
         scheduleLaserDecay();
         return;
       }
+      // v4.25: Lasso selection — draw a freehand loop; on release everything
+      // whose centre falls inside the loop is multi-selected (like the
+      // marquee). Selection only, so no pushHistory. Teacher-only is already
+      // enforced above (students pan instead).
+      if (uiState.penSubTool === 'lasso') {
+        selectedObject = null;
+        multiActive = false; multiSelection = [];
+        interaction = { type: 'lasso', points: [{ x: wx, y: wy }] };
+        lasso = [{ x: wx, y: wy }];
+        requestRender();
+        return;
+      }
       pushHistory();
       if (uiState.penSubTool === 'eraser') {
         interaction = { type: 'erase' };
@@ -3948,6 +4032,17 @@
       interaction.curWx = wx;
       interaction.curWy = wy;
       marquee = { x1: interaction.startWx, y1: interaction.startWy, x2: wx, y2: wy };
+      requestRender();
+      return;
+    }
+
+    // v4.25: lasso drag — grow the loop (points closer than 2 board px add
+    // nothing); selection happens on release.
+    if (interaction.type === 'lasso') {
+      const pts = interaction.points;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(wx - last.x, wy - last.y) > 2) pts.push({ x: wx, y: wy });
+      lasso = pts;
       requestRender();
       return;
     }
@@ -4412,6 +4507,36 @@
         selectedObject = null; multiActive = false; multiSelection = [];
       } else {
         const list = collectMarqueeSelection(rx1, ry1, rx2, ry2);
+        if (list.length) {
+          multiSelection = list; multiActive = true; selectedObject = list[0];
+          showToast('Selected ' + list.length + ' items');
+        } else {
+          selectedObject = null; multiActive = false; multiSelection = [];
+        }
+      }
+      updateReadouts();
+      requestRender();
+      return;
+    }
+
+    // v4.25: lasso released — close the loop (last point back to the first)
+    // and select everything whose centre falls inside it. A plain click
+    // (loop smaller than 10 px both ways) clears the selection, as the
+    // marquee does. The selection state is the marquee's multiActive /
+    // multiSelection, so move/delete/duplicate work unchanged.
+    if (act.type === 'lasso') {
+      lasso = null;
+      const pts = act.points || [];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      }
+      if (pts.length < 3 || (maxX - minX < 10 && maxY - minY < 10)) {
+        selectedObject = null; multiActive = false; multiSelection = [];
+      } else {
+        const closed = pts.concat([pts[0]]);
+        const list = collectLassoSelection(closed);
         if (list.length) {
           multiSelection = list; multiActive = true; selectedObject = list[0];
           showToast('Selected ' + list.length + ' items');
@@ -4967,7 +5092,8 @@
       canvas.style.cursor = 'default';
     } else if (uiState.activeTab === 'pen') {
       // v4.8: a dot, not a + — white on dark, black on light.
-      canvas.style.cursor = penDotCursor();
+      // v4.25: the lasso is a selection tool, not a drawing dot — crosshair.
+      canvas.style.cursor = uiState.penSubTool === 'lasso' ? 'crosshair' : penDotCursor();
     } else {
       canvas.style.cursor = 'crosshair';
     }
@@ -6658,7 +6784,12 @@
         seen.add(f.seq);
       }
     }
-    function addFrameToBoard(preset) {
+    // v4.25: size of the last frame added (16:9 desktop until one is added) —
+  // the "Add multiple" batch reuses it so a batch matches the frames
+  // Rahul was just adding.
+  let lastFrameAddSize = { w: 960, h: 540, label: '16:9' };
+
+  function addFrameToBoard(preset) {
     pushHistory();
     const rect = canvas.getBoundingClientRect();
     const center = screenToWorld(rect.width / 2, rect.height / 2);
@@ -6679,6 +6810,7 @@
       h = Math.max(160, Math.min(2400, ch));
       label = w + '×' + h;
     }
+    lastFrameAddSize = { w: w, h: h, label: label }; // v4.25: the multi-add reuses the last added size
 
     const titleInput = document.getElementById('frameTitleInput');
     const titleVal = (titleInput && titleInput.value.trim())
@@ -6707,6 +6839,71 @@
     updateReadouts();
     requestRender();
     showToast('Added ' + label + ' frame');
+  }
+
+  // v4.25 ADD N FRAMES — pure geometry, no DOM or board references, so
+  // frames-multi-v425-test.js can extract this block verbatim and run it
+  // in Node.
+  // @frames-stack-start
+  // A vertical column of count same-size frames: the first at (firstX,
+  // firstY), each next directly below the previous with `gap` px between
+  // them. Returns the rects in top-to-bottom order.
+  function computeStackedFrameRects(firstX, firstY, w, h, count, gap) {
+    const rects = [];
+    for (let i = 0; i < count; i++) {
+      rects.push({ x: firstX, y: firstY + i * (h + gap), w: w, h: h });
+    }
+    return rects;
+  }
+  // @frames-stack-end
+
+  // v4.25: add N frames at once from the number box in the Frames section,
+  // stacked vertically. First frame centred on the current view (exactly
+  // like addFrameToBoard), the rest directly below it with a 40 px gap.
+  // Titles run in sequence ('Frame ' + running number). One pushHistory
+  // for the whole batch (one Undo removes all N), one frame_add per frame
+  // (the same sync path as addFrameToBoard), one cloud save.
+  function addMultipleFramesToBoard() {
+    const input = document.getElementById('frameCountInput');
+    let n = parseInt(input && input.value, 10);
+    if (isNaN(n) || n < 1) {
+      showToast('Enter how many frames (1–20)');
+      return;
+    }
+    if (n > 20) n = 20;
+    pushHistory();
+    const rect = canvas.getBoundingClientRect();
+    const center = screenToWorld(rect.width / 2, rect.height / 2);
+    const size = lastFrameAddSize;
+    const firstX = Math.round(center.x - size.w / 2);
+    const firstY = Math.round(center.y - size.h / 2);
+    const rects = computeStackedFrameRects(firstX, firstY, size.w, size.h, n, 40);
+    const made = [];
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      const fr = {
+        id: uid('frame'),
+        type: 'frame',
+        seq: nextFrameSeq(),
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        bg: uiState.frameBg || '#ffffff',
+        pattern: uiState.framePattern || 'grid',
+        title: 'Frame ' + (board.frames.length + 1),
+        preset: size.label,
+        locked: false
+      };
+      board.frames.push(fr);
+      made.push(fr);
+    }
+    for (const fr of made) window.BoardSync.send('frame_add', fr);
+    selectedObject = { category: 'frame', id: made[made.length - 1].id };
+    scheduleCloudSave();
+    updateReadouts();
+    requestRender();
+    showToast('Added ' + made.length + ' frames');
   }
 
   function insertShapeCentered(shapeType) {
@@ -6865,16 +7062,60 @@
   // ---------------------------------------------------------
   // BIND UI CONTROLS & TABS
   // ---------------------------------------------------------
+  // v4.25 SHARED ERASER/RUBBER SIZE SLIDER — pure functions, no DOM
+  // or board references, so shared-slider-v425-test.js can extract
+  // this block verbatim and run it in Node.
+  // @shared-eraser-slider-start
+  // The slider's range follows the eraser tool it edits (v4.24 ranges kept).
+  function sharedEraserRange(tool) {
+    return tool === 'rubber' ? { min: 4, max: 40 } : { min: 2, max: 20 };
+  }
+  // Which eraser the ONE shared slider edits right now: the selected
+  // eraser tool when one is active, else the last-used eraser tool.
+  function sharedEraserTarget(penSubTool, lastEraserTool) {
+    if (penSubTool === 'eraser' || penSubTool === 'rubber') return penSubTool;
+    return (lastEraserTool === 'rubber') ? 'rubber' : 'eraser';
+  }
+  // @shared-eraser-slider-end
+
   function selectPenSubTool(sub) {
     uiState.penSubTool = sub;
+    // v4.25: remember which eraser was last used, so the shared size
+    // slider still has a tool to edit when a non-eraser tool is active.
+    if (sub === 'eraser' || sub === 'rubber') uiState.lastEraserTool = sub;
     document.querySelectorAll('[data-pen-sub]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-pen-sub') === uiState.penSubTool);
     });
+    syncSharedEraserSlider(); // v4.25: label + range + value follow the tool
     updateCursorStyle();
+  }
+
+  // v4.25: ONE shared size slider for Eraser + Rubber. It shows the size
+  // of whichever eraser tool the slider currently edits (see
+  // sharedEraserTarget) — label, min/max and value all swap with it, so
+  // each tool keeps its own remembered size.
+  function syncSharedEraserSlider() {
+    const slider = document.getElementById('sharedEraserSizeSlider');
+    if (!slider) return;
+    const label = document.getElementById('sharedEraserSizeLabel');
+    const readout = document.getElementById('sharedEraserSizeReadout');
+    const tool = sharedEraserTarget(uiState.penSubTool, uiState.lastEraserTool);
+    const range = sharedEraserRange(tool);
+    const size = tool === 'rubber' ? (uiState.rubberSize || 12) : (uiState.eraserSize || 4);
+    slider.min = String(range.min);
+    slider.max = String(range.max);
+    slider.value = String(size);
+    if (label) label.textContent = tool === 'rubber' ? 'Rubber:' : 'Eraser:';
+    if (readout) readout.textContent = size + ' px';
   }
 
   function switchTab(tabName) {
     uiState.activeTab = tabName;
+    // v4.25: the Pen tab always opens on the Pen tool itself — the last-used
+    // sub-tool (eraser, rubber, highlighter, laser) must not stick across
+    // tab visits. selectPenSubTool runs first here, so an explicit choice
+    // made right after (keyboard 'e'/'l'/'p') still wins.
+    if (tabName === 'pen') selectPenSubTool('pen');
     if (tabName !== 'select' && tabName !== '3d' && s3dFillColor) {
       s3dFillColor = null;
       refreshShape3dControls();
@@ -7001,26 +7242,27 @@
       });
     }
 
-    // v4.24: whole-stroke eraser + rubber size sliders. Each eraser keeps
-    // its own size; the cursor dot follows the active one (updateCursorStyle).
-    const eraserSizeSlider = document.getElementById('eraserSizeSlider');
-    const eraserSizeReadout = document.getElementById('eraserSizeReadout');
-    if (eraserSizeSlider) {
-      eraserSizeSlider.addEventListener('input', () => {
-        uiState.eraserSize = parseFloat(eraserSizeSlider.value) || 4;
-        if (eraserSizeReadout) eraserSizeReadout.textContent = uiState.eraserSize + ' px';
+    // v4.25: ONE shared size slider for Eraser + Rubber (the two separate
+    // sliders are gone). It edits whichever eraser tool it currently
+    // shows (see sharedEraserTarget); each tool remembers its own size,
+    // and the cursor dot follows the active eraser (updateCursorStyle).
+    const sharedEraserSizeSlider = document.getElementById('sharedEraserSizeSlider');
+    const sharedEraserSizeReadout = document.getElementById('sharedEraserSizeReadout');
+    if (sharedEraserSizeSlider) {
+      sharedEraserSizeSlider.addEventListener('input', () => {
+        const tool = sharedEraserTarget(uiState.penSubTool, uiState.lastEraserTool);
+        const val = parseFloat(sharedEraserSizeSlider.value);
+        if (tool === 'rubber') {
+          uiState.rubberSize = val || 12;
+          if (sharedEraserSizeReadout) sharedEraserSizeReadout.textContent = uiState.rubberSize + ' px';
+        } else {
+          uiState.eraserSize = val || 4;
+          if (sharedEraserSizeReadout) sharedEraserSizeReadout.textContent = uiState.eraserSize + ' px';
+        }
         updateCursorStyle();
       });
     }
-    const rubberSizeSlider = document.getElementById('rubberSizeSlider');
-    const rubberSizeReadout = document.getElementById('rubberSizeReadout');
-    if (rubberSizeSlider) {
-      rubberSizeSlider.addEventListener('input', () => {
-        uiState.rubberSize = parseFloat(rubberSizeSlider.value) || 12;
-        if (rubberSizeReadout) rubberSizeReadout.textContent = uiState.rubberSize + ' px';
-        updateCursorStyle();
-      });
-    }
+    syncSharedEraserSlider(); // v4.25: label + range + value for the startup tool
 
     // Snap to Ruler edge checkbox
     const chkSnapRuler = document.getElementById('chkSnapRuler');
@@ -7188,6 +7430,10 @@
     if (btnAddFrameMobile) btnAddFrameMobile.addEventListener('click', () => addFrameToBoard('9:16'));
     if (btnAddFrameDesktop) btnAddFrameDesktop.addEventListener('click', () => addFrameToBoard('16:9'));
     if (btnAddFrameCustom) btnAddFrameCustom.addEventListener('click', () => addFrameToBoard('custom'));
+
+    // v4.25: add N frames at once, stacked vertically
+    const btnAddFramesMultiple = document.getElementById('btnAddFramesMultiple');
+    if (btnAddFramesMultiple) btnAddFramesMultiple.addEventListener('click', () => addMultipleFramesToBoard());
 
     const frameTitleInput = document.getElementById('frameTitleInput');
     if (frameTitleInput) {
