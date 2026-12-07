@@ -1,4 +1,9 @@
-# Geometry Whiteboard — Argon v4.25
+# Geometry Whiteboard — Argon v4.26
+
+## v4.26 — what is new (compass handles split: ball rotates, pencil resizes, legs move, built on v4.25)
+1. **The hinge ball now rotates the compass** — dragging the small dark ball (✥) above the compass turns the whole compass around the needle, and the size stays exactly the same, because rotating can no longer change the radius. Before v4.26 the same pencil drag did both jobs: it rotated while your hand stayed close to the circle, but a drift of more than 12 px latched a resize, so a long rotation sweep changed the size mid-turn. Now each handle does one job only.
+2. **The pencil tip now only resizes** — dragging the pencil tip changes the opening (0.8–16 cm as before) and the angle stays exactly where it was. Rotation has moved to the ball, so the pencil drag cannot rotate at all.
+3. **The legs still move the compass** — dragging either leg picks the whole compass up and puts it somewhere else, exactly as before. The needle still moves the pivot, the green ↻ handle still sweeps arcs and circles (its start angle is now set by rotating with the ball), and the radius badge still reads live.
 
 ## v4.25 — what is new (shared eraser/rubber slider, add N frames vertically, lasso tool, pen tab resets to pen, built on v4.24)
 1. **One shared size slider for Eraser + Rubber** — the two separate sliders are gone. A single slider sits in the Pen tab; its label and range follow the tool you pick — "Eraser:" 2–20 when the whole-stroke eraser is selected, "Rubber:" 4–40 when the rubber is selected — and each tool remembers its own size when you switch back. While the pen, highlighter, laser or measure is active, the slider shows the last-used eraser tool's size and still edits it. The cursor dot still follows the active eraser's size; erasing and rubbing themselves work exactly as in v4.24.

@@ -7,7 +7,8 @@
  * 4. Shapes tab (Rectangle, Ellipse/Circle, Triangle, Diamond with fill, border, width)
  * 5. Lines tab (Straight Line, Arrow with arrowhead, colour & thickness)
  * 6. Geometry Instruments (Protractor with 0-180 & 180-0 + live ray angle, 0-30cm Ruler with mm ticks,
- *    Compass with Needle/Hinge/Pencil + live cm radius (a full circle comes from swinging it 360°)
+ *    Compass with Needle/Hinge/Pencil + live cm radius (v4.26: hinge ball rotates it with the size
+ *    locked, pencil tip resizes it only, legs move it; a full circle comes from swinging it 360°)
  * 7. Frames (Mobile 9:16, Desktop 16:9, Custom size, background colour picker, editable title)
  * 8. Top bar live readouts (Protractor angle, Compass radius, Line length) & Clear Drawings
  * 9. v3: Images (+ picker, drag-drop, paste; compressed before sync; move/resize/rotate/crop),
@@ -1494,8 +1495,8 @@
   }
 
   // ---------------------------------------------------------
-  // v4.24 COMPASS ARC — pure functions, no DOM or board
-  // references, so compass-v424-test.js can extract this block
+  // v4.26 COMPASS GEOMETRY — pure functions, no DOM or board
+  // references, so compass-v426-test.js can extract this block
   // verbatim between the markers and run it in Node.
   // @compass-arc-start
   // Step one arc sweep: given the needle (cx, cy), the radius, the
@@ -1517,14 +1518,26 @@
     }
     return { points: pts, lastAngle: ang, swept: Math.abs(diff) };
   }
-  // Pencil-rotate rule: rotating the pencil must not wobble the radius.
-  // While the pointer stays within 12 px of the radius at drag start,
-  // the radius is preserved and only the angle changes; a clear
-  // inward/outward move latches radial mode and the radius follows the
-  // pointer for the rest of the drag. Returns the radius to use.
-  function compassPencilRadius(curR, startR, radial, d) {
-    if (!radial && Math.abs(d - startR) > 12) radial = true;
-    return { radius: radial ? d : curR, radial: radial };
+  // v4.26: rotate the whole compass around the needle — the pencil
+  // keeps its exact distance from the needle, so rotating can never
+  // change the size. Given the needle (cx, cy), the radius, the
+  // pencil's angle at drag start and the pointer's angle around the
+  // needle at drag start vs now, return the pencil's new position
+  // and angle. The pointer's angle is wrapped to (-PI, PI] so a
+  // sweep across the -180/180 seam does not jump.
+  function compassRotateStep(cx, cy, r, startPencilAngle, startPointerAngle, pointerAngle) {
+    let dAng = pointerAngle - startPointerAngle;
+    while (dAng > Math.PI) dAng -= 2 * Math.PI;
+    while (dAng < -Math.PI) dAng += 2 * Math.PI;
+    const a = startPencilAngle + dAng;
+    return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, angle: a };
+  }
+  // v4.26: resize the compass from the pencil tip — the angle stays
+  // exactly at its drag-start angle; only the radius follows the
+  // pointer's distance from the needle, clamped to [minR, maxR].
+  function compassResizeStep(nx, ny, pencilAngle, d, minR, maxR) {
+    const r = Math.max(minR, Math.min(maxR, d));
+    return { x: nx + Math.cos(pencilAngle) * r, y: ny + Math.sin(pencilAngle) * r, radius: r };
   }
   // @compass-arc-end
 
@@ -1579,8 +1592,10 @@
       if (dist(wx, wy, comp.nx, comp.ny) <= hitR * 1.2) {
         return { type: 'compass_needle', inst: comp };
       }
+      // v4.26: the hinge ball ROTATES the compass around the needle
+      // (size locked by construction); the legs still MOVE it.
       if (dist(wx, wy, hinge.x, hinge.y) <= hitR * 1.3) {
-        return { type: 'compass_hinge', inst: comp };
+        return { type: 'compass_rotate', inst: comp };
       }
       // Check legs
       if (
@@ -2767,7 +2782,8 @@
     drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, SPIKE_LEN, 5, comp.color || '#dc2626', null);
     drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, 6, 1.8, '#1e293b', null);
 
-    // Hinge crown (draggable whole-compass mover)
+    // Hinge crown — v4.26: drag the ball to ROTATE the compass around
+    // the needle (size locked); drag the legs to move it.
     ctx.textAlign = 'center'; // v4.23: the old needle-tip block set this;
     ctx.textBaseline = 'middle'; // the ✥ / ↻ / radius texts below rely on it.
     ctx.fillStyle = '#1e293b';
@@ -3529,9 +3545,9 @@
         const comp0 = board.instruments.compass;
         interaction = {
           type: 'compass_pencil',
-          // v4.24: radius at drag start + radial latch for the rotate rule
-          startR: dist(comp0.nx, comp0.ny, comp0.px, comp0.py),
-          radial: false
+          // v4.26: resize-only — the angle is fixed at drag start;
+          // the radius follows the pointer's distance from the needle.
+          pencilAngle: Math.atan2(comp0.py - comp0.ny, comp0.px - comp0.nx)
         };
         updateReadouts();
         requestRender();
@@ -3583,6 +3599,22 @@
           origNy: comp.ny,
           origPx: comp.px,
           origPy: comp.py
+        };
+        updateReadouts();
+        requestRender();
+        return;
+      }
+      if (instHit.type === 'compass_rotate') {
+        selectedObject = { category: 'instrument', id: 'inst_compass' };
+        const comp = board.instruments.compass;
+        interaction = {
+          type: 'compass_rotate',
+          // v4.26: rotate around the needle — radius fixed at drag
+          // start; the pencil angle follows the pointer's angle
+          // around the needle.
+          r: dist(comp.nx, comp.ny, comp.px, comp.py),
+          startPencilAngle: Math.atan2(comp.py - comp.ny, comp.px - comp.nx),
+          startPointerAngle: Math.atan2(wy - comp.ny, wx - comp.nx)
         };
         updateReadouts();
         requestRender();
@@ -4090,19 +4122,15 @@
     // Instrument interactions
     if (interaction.type === 'compass_pencil') {
       const comp = board.instruments.compass;
-      // v4.24: rotating the pencil must not wobble the radius — mostly-
-      // tangential movement rotates only (radius preserved); a clear
-      // inward/outward move latches radial mode and the radius follows
-      // the pointer. Min/max opening stays 0.8–16 cm as before.
-      if (interaction.startR === undefined) interaction.startR = dist(comp.nx, comp.ny, comp.px, comp.py);
+      // v4.26: the pencil tip changes ONLY the size — the angle stays
+      // fixed at its drag-start angle (rotation moved to the hinge
+      // ball). The radius follows the pointer's distance from the
+      // needle, clamped to 0.8–16 cm as before.
+      if (interaction.pencilAngle === undefined) interaction.pencilAngle = Math.atan2(comp.py - comp.ny, comp.px - comp.nx);
       const d = dist(comp.nx, comp.ny, wx, wy);
-      const curR = dist(comp.nx, comp.ny, comp.px, comp.py);
-      const rr = compassPencilRadius(curR, interaction.startR, interaction.radial, d);
-      interaction.radial = rr.radial;
-      const newR = Math.max(PX_PER_CM * 0.8, Math.min(PX_PER_CM * 16, rr.radius));
-      const ang = Math.atan2(wy - comp.ny, wx - comp.nx);
-      comp.px = comp.nx + Math.cos(ang) * newR;
-      comp.py = comp.ny + Math.sin(ang) * newR;
+      const pos = compassResizeStep(comp.nx, comp.ny, interaction.pencilAngle, d, PX_PER_CM * 0.8, PX_PER_CM * 16);
+      comp.px = pos.x;
+      comp.py = pos.y;
       window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
       updateReadouts();
       requestRender();
@@ -4129,6 +4157,25 @@
       comp.ny = interaction.origNy + dy;
       comp.px = interaction.origPx + dx;
       comp.py = interaction.origPy + dy;
+      window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+      updateReadouts();
+      requestRender();
+      return;
+    }
+
+    // v4.26: rotate the whole compass around the needle — the radius
+    // is the drag-start radius, exactly, so rotating can never change
+    // the size. The hinge follows automatically (it is derived from
+    // the needle and pencil by getCompassHinge).
+    if (interaction.type === 'compass_rotate') {
+      const comp = board.instruments.compass;
+      const dx = wx - comp.nx;
+      const dy = wy - comp.ny;
+      if (Math.hypot(dx, dy) < 5) return; // angle undefined at the pivot
+      const ang = Math.atan2(dy, dx);
+      const pos = compassRotateStep(comp.nx, comp.ny, interaction.r, interaction.startPencilAngle, interaction.startPointerAngle, ang);
+      comp.px = pos.x;
+      comp.py = pos.y;
       window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
       updateReadouts();
       requestRender();
