@@ -1,4 +1,9 @@
-# Geometry Whiteboard — Argon v4.26
+# Geometry Whiteboard — Argon v4.27
+
+## v4.27 — what is new (class tabs load their own saved board after a reload, built on v4.26)
+1. **Switching class tabs after reopening the board no longer copies the current tab** — each tab now loads its own saved board. Before v4.27, tab boards lived only in the page's memory, so after any reload every tab's saved board was forgotten; tapping another tab then just copied whatever was on screen into it, and the safety check that should have loaded that tab's own saved copy refused because the screen was already full. Now the switch applies a blank board first and then loads that tab's own saved board from the cloud (its own row per room+tab), falling back to this device's backup when the cloud has nothing. Class 1's work stays on Class 1, Class 6 gets Class 6's own board (or a blank board if it never had one).
+2. **A pending save from the old tab can no longer leak into the new tab** — switching tabs now cancels any save still waiting from the tab you just left, so the old tab's board can never be written under the new tab's name.
+3. Nothing else changes: the compass split (ball rotates, pencil resizes, legs move), the shared eraser/rubber slider, frames by number, lasso, pen-tab reset, class-tabs sync to students, fonts, laser, paste and everything else work exactly as in v4.26.
 
 ## v4.26 — what is new (compass handles split: ball rotates, pencil resizes, legs move, built on v4.25)
 1. **The hinge ball now rotates the compass** — dragging the small dark ball (✥) above the compass turns the whole compass around the needle, and the size stays exactly the same, because rotating can no longer change the radius. Before v4.26 the same pencil drag did both jobs: it rotated while your hand stayed close to the circle, but a drift of more than 12 px latched a resize, so a long rotation sweep changed the size mid-turn. Now each handle does one job only.

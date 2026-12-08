@@ -23,6 +23,11 @@
  *    right-drag = pan; right-click on a multi-selection locks/unlocks/colours all its frames.
  * v4.12: DPR + cached rect smoothness, paced chunked image transfer, protractor/ruler offscreen
  *    caching, 3D shape PDF export, and 6 modular live-teaching additions.
+ * v4.27: class-tab switch after a reload loads the tab's own saved
+ *    board — a blank board is applied first, then the cloud row for
+ *    that room+tab (device backup as fallback); switching never again
+ *    copies the current tab's board into the new tab, and a pending
+ *    save from the old tab is voided on switch.
  */
 (function () {
   'use strict';
@@ -272,6 +277,22 @@
       spotlight: board.spotlight || { enabled: false, frameId: null, revealRatio: 0.35 }
     }));
   }
+  // @tabs-blank-start
+  // v4.27: build the blank board a tab starts from — one default frame,
+  // nothing drawn, instruments hidden. Same shape as the "+ New tab"
+  // fresh board below. Pure: takes a serialized board, returns a NEW
+  // object; the input is never mutated.
+  function blankBoardFrom(serialized, tabId) {
+    const fresh = JSON.parse(JSON.stringify(serialized || {}));
+    fresh.frames = [{ id: 'frame_default_' + tabId, type: 'frame', x: 60, y: 40, w: 960, h: 540, bg: '#ffffff', pattern: 'grid', title: 'Frame 1', preset: '16:9' }];
+    fresh.shapes = []; fresh.shapes3d = []; fresh.texts = []; fresh.lines = []; fresh.images = []; fresh.strokes = [];
+    fresh.instruments = fresh.instruments || {};
+    fresh.instruments.protractor = Object.assign({}, fresh.instruments.protractor, { visible: false });
+    fresh.instruments.ruler = Object.assign({}, fresh.instruments.ruler, { visible: false });
+    fresh.instruments.compass = Object.assign({}, fresh.instruments.compass, { visible: false });
+    return fresh;
+  }
+  // @tabs-blank-end
   function applyBoardState(st) {
     if (!st) return;
     suppressHistory = true;
@@ -415,11 +436,35 @@
     saveCurrentTabState();
     const tab = classTabs.find((t) => t.id === tabId);
     if (!tab) return;
+    // v4.27: void any save pending from the OLD tab before the switch
+    // lands. The 1200 ms cloud timer, the queued flag and the device
+    // backup timer all belong to the old tab: if any of them fired
+    // after the switch it would write the OLD tab's board under the
+    // NEW tab's id (cloud row + device backup) and make a one-off
+    // mix-up permanent. The void must come BEFORE activeClassTabId
+    // changes, because the save callbacks read that id when they fire.
+    // An already in-flight save is safe — saveCloudBoard captured the
+    // old tab id in its payload when it started.
+    clearTimeout(cloudSaveTimer); cloudSavePending = false;
+    clearTimeout(localBackupTimer);
     activeClassTabId = tabId;
     multiActive = false; multiSelection = []; selectedObject = null; // v4.4: a tab switch clears any multi-selection
     cloudLoadDone = false; cloudLoadResolvedFor = ''; // v4.1: re-guard saves until this tab's load resolves
     if (tab.state) applyBoardState(tab.state);
-    else { tab.state = serializeBoard(); }
+    else {
+      // v4.27: after a reload every tab's cached state is null (only
+      // id+name are persisted). NEVER snapshot the current board here:
+      // the old code did `tab.state = serializeBoard()`, which copied
+      // the OLD tab's content into the new tab, and the boardHasContent()
+      // guard in loadCloudBoard() then refused to load the new tab's own
+      // saved board — both tabs showed the old tab forever. Apply a
+      // blank board first so the load below can fetch this tab's own
+      // cloud row (room+tab), falling back to the device backup when
+      // the cloud has nothing. Leave tab.state null: the load sets it
+      // when the real board arrives, so a cached state is only ever a
+      // real board, never a synthetic blank.
+      applyBoardState(blankBoardFrom(serializeBoard(), tabId));
+    }
     renderClassTabs();
     loadCloudBoard();
     if (opts && opts.follow) {
