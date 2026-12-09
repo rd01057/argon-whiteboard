@@ -45,7 +45,7 @@
     panX: 120,
     panY: 90,
     zoom: 1.0,
-    minZoom: 0.2,
+    minZoom: 0.1, // v4.29: zoom out to 10% (wishlist item 17)
     maxZoom: 4.0
   };
 
@@ -192,6 +192,9 @@
   const UNLOCK_HOLD_MS = 1000; // v4.4: was 3000
   let frameMenuTargets = null; // v4.4: frames the frame menu applies to (single frame or whole selection)
   let interaction = null;    // current pointer/touch action
+  let lastPointerSx = null; // v4.29: last pointer screen position (any
+  let lastPointerSy = null; // mousemove) — the wheel handler re-runs the
+  // drag at this position after panning mid-drag (item 18)
   const activeTouches = new Map();
   let pinchState = null;
 
@@ -278,13 +281,14 @@
     }));
   }
   // @tabs-blank-start
-  // v4.27: build the blank board a tab starts from — one default frame,
-  // nothing drawn, instruments hidden. Same shape as the "+ New tab"
-  // fresh board below. Pure: takes a serialized board, returns a NEW
-  // object; the input is never mutated.
+  // v4.27: build the blank board a tab starts from — v4.29: NO frames at
+  // all (Rahul adds them himself, wishlist item 15), nothing drawn,
+  // instruments hidden. Same shape as the "+ New tab" fresh board below.
+  // Pure: takes a serialized board, returns a NEW object; the input is
+  // never mutated.
   function blankBoardFrom(serialized, tabId) {
     const fresh = JSON.parse(JSON.stringify(serialized || {}));
-    fresh.frames = [{ id: 'frame_default_' + tabId, type: 'frame', x: 60, y: 40, w: 960, h: 540, bg: '#ffffff', pattern: 'grid', title: 'Frame 1', preset: '16:9' }];
+    fresh.frames = []; // v4.29: a new tab starts with NO frame (item 15) — the teacher adds frames himself
     fresh.shapes = []; fresh.shapes3d = []; fresh.texts = []; fresh.lines = []; fresh.images = []; fresh.strokes = [];
     fresh.instruments = fresh.instruments || {};
     fresh.instruments.protractor = Object.assign({}, fresh.instruments.protractor, { visible: false });
@@ -298,7 +302,7 @@
   // snapshotHasContent: does a received snapshot carry anything? Same
   // test as boardHasContent(), but over a snapshot object — which may
   // come from an older version and lack instruments, so every access is
-  // guarded. Frames alone do not count (every tab starts with one).
+  // guarded. Frames alone do not count (a new tab starts with none since v4.29).
   // mergeTabLists: union-merge an incoming tab list into the local one.
   // Local tabs are NEVER dropped through adoption: a fresh window starts
   // with only [Class 1], and its list must never shrink another
@@ -329,6 +333,29 @@
     return out;
   }
   // @tabs-v428-end
+  // @compass-color-v429-start
+  // v4.29: the compass colour is LOCAL to each device (wishlist item 14).
+  // The pencil point follows this device's own pen colour; a peer's
+  // compass moves must never flip it. So the colour is stripped from
+  // outgoing compass sync (compassStateForSync) and, wherever an
+  // incoming compass state is applied (instrument_update receive,
+  // applyBoardState for snapshots / cloud / undo), the local colour is
+  // kept (assignCompassKeepingColor). Both helpers are pure, so
+  // compass-color-v429-test.js can extract this block verbatim and
+  // run it in Node.
+  function compassStateForSync(comp) {
+    if (!comp) return comp;
+    const out = Object.assign({}, comp);
+    delete out.color;
+    return out;
+  }
+  function assignCompassKeepingColor(localComp, incoming) {
+    if (!localComp || !incoming) return;
+    const keep = localComp.color;
+    Object.assign(localComp, incoming);
+    localComp.color = keep;
+  }
+  // @compass-color-v429-end
   function applyBoardState(st) {
     if (!st) return;
     suppressHistory = true;
@@ -343,7 +370,7 @@
     if (st.instruments) {
       if (st.instruments.protractor) Object.assign(board.instruments.protractor, st.instruments.protractor);
       if (st.instruments.ruler) Object.assign(board.instruments.ruler, st.instruments.ruler);
-      if (st.instruments.compass) Object.assign(board.instruments.compass, st.instruments.compass);
+      if (st.instruments.compass) assignCompassKeepingColor(board.instruments.compass, st.instruments.compass); // v4.29: a snapshot / cloud load / undo must never flip this device's pencil colour (item 14)
     }
     if (st.spotlight) {
       board.spotlight = Object.assign({ enabled: false, frameId: null, revealRatio: 0.35 }, st.spotlight);
@@ -457,9 +484,9 @@
       const tab = { id: 'tab_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 5), name: name.trim(), state: null };
       classTabs.push(tab);
       activeClassTabId = tab.id;
-      // New tab starts from a fresh blank board (no instruments, default frame kept for teaching).
+      // New tab starts from a fresh blank board (no instruments, no frame — v4.29 item 15: the teacher adds frames himself).
       const fresh = JSON.parse(JSON.stringify(serializeBoard()));
-      fresh.frames = [{ id: 'frame_default_' + tab.id, type: 'frame', x: 60, y: 40, w: 960, h: 540, bg: '#ffffff', pattern: 'grid', title: 'Frame 1', preset: '16:9' }];
+      fresh.frames = [];
       fresh.shapes = []; fresh.shapes3d = []; fresh.texts = []; fresh.lines = []; fresh.images = []; fresh.strokes = [];
       fresh.instruments.protractor.visible = false; fresh.instruments.ruler.visible = false; fresh.instruments.compass.visible = false;
       applyBoardState(fresh);
@@ -1080,7 +1107,7 @@
     }).finally(() => { cloudSaveInFlight = false; });
   }
   // v4.23: does the current board hold anything? Same test loadCloudBoard
-  // uses — frames alone do not count (every tab starts with one).
+  // uses — frames alone do not count (a new tab starts with none since v4.29).
   function boardHasContent() {
     return !!((board.strokes && board.strokes.length) || (board.shapes && board.shapes.length)
       || (board.shapes3d && board.shapes3d.length)
@@ -4119,6 +4146,7 @@
 
   function movePointerInteraction(sx, sy) {
     if (!interaction) return;
+    lastPointerSx = sx; lastPointerSy = sy; // v4.29: remembered for the wheel-during-drag re-run (item 18)
     const world = screenToWorld(sx, sy);
     const wx = world.x;
     const wy = world.y;
@@ -4225,7 +4253,7 @@
       const pos = compassResizeStep(comp.nx, comp.ny, interaction.pencilAngle, d, PX_PER_CM * 0.8, PX_PER_CM * 16);
       comp.px = pos.x;
       comp.py = pos.y;
-      window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(comp) }, 35); // v4.29: colour stays local (item 14)
       updateReadouts();
       requestRender();
       return;
@@ -4237,7 +4265,7 @@
       comp.ny = wy;
       comp.px = wx + interaction.dx;
       comp.py = wy + interaction.dy;
-      window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(comp) }, 35); // v4.29: colour stays local (item 14)
       updateReadouts();
       requestRender();
       return;
@@ -4251,7 +4279,7 @@
       comp.ny = interaction.origNy + dy;
       comp.px = interaction.origPx + dx;
       comp.py = interaction.origPy + dy;
-      window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(comp) }, 35); // v4.29: colour stays local (item 14)
       updateReadouts();
       requestRender();
       return;
@@ -4270,7 +4298,7 @@
       const pos = compassRotateStep(comp.nx, comp.ny, interaction.r, interaction.startPencilAngle, interaction.startPointerAngle, ang);
       comp.px = pos.x;
       comp.py = pos.y;
-      window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(comp) }, 35); // v4.29: colour stays local (item 14)
       updateReadouts();
       requestRender();
       return;
@@ -4293,7 +4321,7 @@
         interaction.sweep += step.swept;
         comp.px = interaction.cx + Math.cos(ang) * interaction.r;
         comp.py = interaction.cy + Math.sin(ang) * interaction.r;
-        window.BoardSync.send('instrument_update', { key: 'compass', state: comp }, 35);
+        window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(comp) }, 35); // v4.29: colour stays local (item 14)
         window.BoardSync.send('stroke_update', interaction.preview, 35);
         updateReadouts();
         requestRender();
@@ -4698,9 +4726,9 @@
         const deg = Math.round((act.sweep || 0) * RAD_TO_DEG);
         showToast(deg >= 359 ? 'Drew a full circle by swing' : 'Drew an arc (' + deg + '°)');
       }
-      window.BoardSync.send('instrument_update', { key: 'compass', state: board.instruments.compass });
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(board.instruments.compass) }); // v4.29: colour stays local (item 14)
     } else if (act.type && act.type.startsWith('compass_')) {
-      window.BoardSync.send('instrument_update', { key: 'compass', state: board.instruments.compass });
+      window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(board.instruments.compass) }); // v4.29: colour stays local (item 14)
     } else if (act.type && act.type.startsWith('protractor_')) {
       window.BoardSync.send('instrument_update', { key: 'protractor', state: board.instruments.protractor });
     } else if (act.type === 'ruler_line' && act.preview) {
@@ -5001,11 +5029,45 @@
       wheelRepeat = 0;
       if (wheelPendingTimer) { clearTimeout(wheelPendingTimer); wheelPendingTimer = null; }
       wheelGesture = { kind: kind, time: performance.now() };
+      // v4.29: a drag began mid-burst — the pending ticks were gathered
+      // before the drag, so never let them zoom while dragging (item 18).
+      if (isWheelDragPan()) return;
       for (const ev of pending) wheelApply(kind, ev);
+    }
+    // v4.29: drag types whose left-button drag the wheel should SCROLL
+    // for (wishlist item 18) — select, move, draw and erase drags. NOT
+    // in this set: 'pan' itself (right-drag / space / middle-button —
+    // the wheel keeps its normal zoom job there), instrument
+    // adjustments (compass_pencil/needle/hinge/rotate, ruler_*,
+    // protractor_*), spotlight and crop. Ctrl+wheel (trackpad pinch)
+    // always zooms, even mid-drag — see handleBoardWheel.
+    const WHEEL_DRAG_PAN_TYPES = new Set(['marquee', 'move_multi', 'move_object', 'transform_object', 'draw_stroke', 'draw_line', 'draw_shape', 'ruler_line', 'compass_draw', 'rubber', 'erase', 'lasso']);
+    function isWheelDragPan() {
+      return !!interaction && !interaction.rightButton && WHEEL_DRAG_PAN_TYPES.has(interaction.type);
     }
     function handleBoardWheel(e) {
       e.preventDefault(); // v4.9: block the page scroll first, on every tick
       const snap = snapshotWheelEvent(e);
+      // v4.29: while a left-button drag is in progress, the wheel SCROLLS
+      // the view instead of zooming (item 18) — the teacher drags a
+      // selection down and wheels to reach the frames below. This check
+      // runs BEFORE the gesture fast-path below, or a zoom burst already
+      // in flight would keep zooming mid-drag. The dragged things stay
+      // glued to the cursor: move_* compute from the pointer's CURRENT
+      // world position, which moves with the pan — but a wheel event
+      // fires no mousemove, so re-run the drag at the last pointer
+      // position so the selection follows at once.
+      if (!snap.ctrlKey && isWheelDragPan()) {
+        wheelPending = []; wheelRepeat = 0;
+        if (wheelPendingTimer) { clearTimeout(wheelPendingTimer); wheelPendingTimer = null; }
+        wheelGesture = { kind: null, time: 0 };
+        viewport.panX -= snap.deltaX;
+        viewport.panY -= snap.deltaY;
+        updateFrameHudIndicator();
+        requestRender();
+        if (lastPointerSx !== null && lastPointerSy !== null) movePointerInteraction(lastPointerSx, lastPointerSy);
+        return;
+      }
       const now = performance.now();
       if (wheelGesture.kind && now - wheelGesture.time < 200) {
         wheelGesture.time = now;
@@ -6868,7 +6930,7 @@
       if (inst) {
         inst.visible = false;
         const key = id === 'inst_protractor' ? 'protractor' : (id === 'inst_ruler' ? 'ruler' : 'compass');
-        window.BoardSync.send('instrument_update', { key, state: inst });
+        window.BoardSync.send('instrument_update', { key, state: key === 'compass' ? compassStateForSync(inst) : inst }); // v4.29: a hidden compass sends no colour (item 14)
       }
     }
 
@@ -7000,7 +7062,8 @@
 
   // v4.25: add N frames at once from the number box in the Frames section,
   // stacked vertically. First frame centred on the current view (exactly
-  // like addFrameToBoard), the rest directly below it with a 40 px gap.
+  // like addFrameToBoard), the rest directly below it with NO gap — each
+  // frame starts where the one above ends (v4.29, wishlist item 16).
   // Titles run in sequence ('Frame ' + running number). One pushHistory
   // for the whole batch (one Undo removes all N), one frame_add per frame
   // (the same sync path as addFrameToBoard), one cloud save.
@@ -7018,7 +7081,7 @@
     const size = lastFrameAddSize;
     const firstX = Math.round(center.x - size.w / 2);
     const firstY = Math.round(center.y - size.h / 2);
-    const rects = computeStackedFrameRects(firstX, firstY, size.w, size.h, n, 40);
+    const rects = computeStackedFrameRects(firstX, firstY, size.w, size.h, n, 0); // v4.29: frames touch edge to edge, no gap (item 16)
     const made = [];
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
@@ -7723,7 +7786,7 @@
         pushHistory();
         board.instruments.compass.visible = !board.instruments.compass.visible;
         if (board.instruments.compass.visible) placeInstrumentInWorkingFrame('compass');
-        window.BoardSync.send('instrument_update', { key: 'compass', state: board.instruments.compass });
+        window.BoardSync.send('instrument_update', { key: 'compass', state: compassStateForSync(board.instruments.compass) }); // v4.29: colour stays local (item 14)
         scheduleCloudSave();
         updateReadouts();
         requestRender();
@@ -9553,7 +9616,7 @@
       if (snap.instruments) {
         if (snap.instruments.protractor) Object.assign(board.instruments.protractor, snap.instruments.protractor);
         if (snap.instruments.ruler) Object.assign(board.instruments.ruler, snap.instruments.ruler);
-        if (snap.instruments.compass) Object.assign(board.instruments.compass, snap.instruments.compass);
+        if (snap.instruments.compass) assignCompassKeepingColor(board.instruments.compass, snap.instruments.compass); // v4.29: a peer's snapshot must never flip this device's pencil colour (item 14)
       }
       if (snap.spotlight) {
         board.spotlight = Object.assign({ enabled: false, frameId: null, revealRatio: 0.35 }, snap.spotlight);
@@ -9619,7 +9682,10 @@
     sync.on('instrument_update', (payload) => {
       if (!payload || !payload.key || !payload.state) return;
       if (board.instruments[payload.key]) {
-        Object.assign(board.instruments[payload.key], payload.state);
+        // v4.29: a peer's compass move must never flip this device's
+        // pencil colour — the colour stays local (wishlist item 14).
+        if (payload.key === 'compass') assignCompassKeepingColor(board.instruments.compass, payload.state);
+        else Object.assign(board.instruments[payload.key], payload.state);
         updateReadouts();
         requestRender();
       }
