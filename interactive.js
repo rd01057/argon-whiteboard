@@ -293,6 +293,42 @@
     return fresh;
   }
   // @tabs-blank-end
+  // @tabs-v428-start
+  // v4.28: two pure helpers for the two-window fix (wishlist item 12).
+  // snapshotHasContent: does a received snapshot carry anything? Same
+  // test as boardHasContent(), but over a snapshot object — which may
+  // come from an older version and lack instruments, so every access is
+  // guarded. Frames alone do not count (every tab starts with one).
+  // mergeTabLists: union-merge an incoming tab list into the local one.
+  // Local tabs are NEVER dropped through adoption: a fresh window starts
+  // with only [Class 1], and its list must never shrink another
+  // window's list. Incoming tabs not present are appended (state null);
+  // a rename coming in is applied to the matching local tab. Neither
+  // input array nor its entries are mutated — renamed entries are
+  // shallow-copied with the cached board state carried over.
+  function snapshotHasContent(snap) {
+    if (!snap) return false;
+    const vis = (k) => !!(snap.instruments && snap.instruments[k] && snap.instruments[k].visible);
+    return !!((snap.strokes && snap.strokes.length) || (snap.shapes && snap.shapes.length)
+      || (snap.shapes3d && snap.shapes3d.length)
+      || (snap.lines && snap.lines.length) || (snap.images && snap.images.length)
+      || (snap.texts && snap.texts.length)
+      || vis('protractor') || vis('ruler') || vis('compass'));
+  }
+  function mergeTabLists(localTabs, incomingTabs) {
+    const local = Array.isArray(localTabs) ? localTabs : [];
+    const incoming = Array.isArray(incomingTabs) ? incomingTabs : [];
+    const byId = new Map(local.map((t) => [t.id, t]));
+    const out = local.map((t) => {
+      const inc = incoming.find((x) => x.id === t.id);
+      return (inc && inc.name !== t.name) ? Object.assign({}, t, { name: inc.name }) : t;
+    });
+    for (const t of incoming) {
+      if (!byId.has(t.id)) out.push({ id: t.id, name: t.name, state: null });
+    }
+    return out;
+  }
+  // @tabs-v428-end
   function applyBoardState(st) {
     if (!st) return;
     suppressHistory = true;
@@ -392,9 +428,17 @@
         cl.addEventListener('click', (e) => {
           e.stopPropagation();
           if (window.confirm('Close tab "' + tab.name + '"? Its saved board is kept in cloud save until New board clears it.')) {
-            classTabs = classTabs.filter((t) => t.id !== tab.id);
-            if (activeClassTabId === tab.id) switchClassTab(classTabs[0].id);
+            const closedId = tab.id;
+            classTabs = classTabs.filter((t) => t.id !== closedId);
+            if (activeClassTabId === closedId) switchClassTab(classTabs[0].id);
             else { renderClassTabs(); broadcastTabs(); }
+            // v4.28: a deliberate close is the ONLY way a tab leaves the
+            // list now — tell the room explicitly. adoptTabList merges and
+            // never drops tabs, so without this message other windows
+            // would keep the closed tab forever. Older peers (replace
+            // adoption) drop it on the tabs_update sent above; new peers
+            // drop it on tab_closed (see bindSyncEvents).
+            if (window.BoardSync) window.BoardSync.send('tab_closed', { id: closedId });
           }
         });
         btn.appendChild(cl);
@@ -479,17 +523,22 @@
   }
 
   // v4.23: adopt a tab list received from the room (tabs_update or a
-  // snapshot). Local tab objects — with their cached board states — are
-  // kept for ids that still exist; new tabs start empty; removed tabs go
-  // away. The active tab is left alone here; the caller decides whether
-  // to follow it.
+  // snapshot). v4.28: UNION merge — keep every local tab (with its
+  // cached board state), add incoming tabs not present, apply incoming
+  // renames. NEVER drop a local tab through adoption: the old code
+  // replaced the whole list, so a fresh window that still only knew
+  // [Class 1] shrank every other window's list to one tab and the
+  // dropped tab's board became unreachable (its cloud row survived,
+  // orphaned). A deliberate close is the ONLY way a tab leaves the
+  // list now, and it travels as its own `tab_closed` message. The
+  // active tab is left alone here; the caller decides whether to
+  // follow it.
   function adoptTabList(tabs) {
     if (!Array.isArray(tabs) || !tabs.length) return false;
     const clean = tabs.filter((t) => t && typeof t.id === 'string' && t.id && typeof t.name === 'string' && t.name.trim())
       .map((t) => ({ id: t.id, name: t.name.trim() }));
     if (!clean.length) return false;
-    const kept = new Map(classTabs.map((t) => [t.id, t]));
-    classTabs = clean.map((t) => kept.get(t.id) || { id: t.id, name: t.name, state: null });
+    classTabs = mergeTabLists(classTabs, clean);
     if (!classTabs.some((t) => t.id === activeClassTabId)) activeClassTabId = classTabs[0].id;
     renderClassTabs();
     return true;
@@ -1202,7 +1251,7 @@
     fresh.instruments.protractor.visible = false; fresh.instruments.ruler.visible = false; fresh.instruments.compass.visible = false;
     pushHistory();
     applyBoardState(fresh);
-    sendBoardSnapshot(); // v4.7: photos travel chunked, not inside the snapshot
+    sendBoardSnapshot({ cleared: true }); // v4.28: flag the deliberate clear so peers let this empty snapshot through their guard
     if (url && key && room) {
       fetch(url + '/rest/v1/board_saves?room=eq.' + encodeURIComponent(room) + '&tab=eq.' + encodeURIComponent(activeClassTabId), {
         method: 'DELETE', headers: { 'apikey': key, 'Authorization': 'Bearer ' + key }
@@ -8446,12 +8495,16 @@
   // snapshot itself now travels chunked (same 32 KB machinery as the
   // photos); small boards still go direct, exactly as before.
   const SNAPSHOT_DIRECT_LIMIT = 98304; // same as IMAGE_DIRECT_LIMIT
-  function sendBoardSnapshot() {
+  function sendBoardSnapshot(opts) {
     const snap = serializeBoard();
     // v4.23: the snapshot carries the tab list + active tab, so a joining
     // student learns the classes and lands on the one being taught.
     snap.tabs = classTabs.map((t) => ({ id: t.id, name: t.name }));
     snap.activeTab = activeClassTabId;
+    // v4.28: a deliberate clear (newBoardCloud) flags its empty snapshot
+    // so the receiver's empty-snapshot guard lets it through; every
+    // other empty snapshot is dropped over a board with content.
+    if (opts && opts.cleared) snap.cleared = true;
     snap.images = board.images.map((im) => imageMetaFor(im));
     const json = JSON.stringify(snap);
     if (json.length > SNAPSHOT_DIRECT_LIMIT) {
@@ -9430,6 +9483,13 @@
       // creator's / teacher's copy is the authoritative one. A room with
       // neither still loads from the cloud on a fresh page load.
       if (window.BoardSync.isCreator || isTeacher()) {
+        // v4.28: never answer with a board that has not finished loading
+        // for the current tab. A fresh load — or a blank-first switch to
+        // a tab whose cloud row is still in flight — leaves the board
+        // empty until loadCloudBoard resolves; an empty snapshot from
+        // here would wipe a peer's full board, and it is useless to the
+        // requester anyway: it loads the same board from the cloud.
+        if (!cloudLoadDone || cloudLoadInFlight) return;
         sendBoardSnapshot(); // v4.7: photos travel chunked, not in the snapshot
         broadcastTabs(); // v4.23: a joining student learns the tabs too
       }
@@ -9455,6 +9515,22 @@
           return;
         }
       }
+      // v4.28: never apply an EMPTY snapshot over a board that has
+      // content — whatever the tab. The old guard above only ran when
+      // the snapshot's tab differed from this device's tab, so a
+      // snapshot of a momentarily blank board (a peer mid-load, or a
+      // peer that just switched tabs and is still fetching) wiped a
+      // full board on the SAME tab with no check at all. A deliberate
+      // clear still passes: newBoardCloud flags its empty snapshot
+      // (snap.cleared), and only it may clear another window. Note the
+      // undo-to-empty edge: an undo that empties the board sends an
+      // unflagged empty snapshot, which this guard now drops on peers
+      // with content — the undo still reaches students a moment later
+      // through the cloud (autosave + cloud_updated → pullCloudBoard),
+      // and a second teacher window catches up on its next snapshot or
+      // reload; the screen is never wiped by a peer's half-loaded
+      // board, which is the trade that matters.
+      if (!snap.cleared && boardHasContent() && !snapshotHasContent(snap)) return;
       if (Array.isArray(snap.frames)) board.frames = snap.frames;
       ensureFrameSeqs(); // v4.8: snapshots may carry frames without numbers
       if (Array.isArray(snap.shapes)) board.shapes = snap.shapes;
@@ -9505,9 +9581,39 @@
 
     // v4.23: the teacher's tab list changed (add / rename / close /
     // switch). Adopt the list; if the teacher is on another tab, follow.
+    // v4.28: a second TEACHER window must not be yanked to another
+    // teacher's tab mid-class — each teacher window keeps its own tab
+    // (that yank is what let one window's board get wiped by the
+    // other's snapshot). Students follow as before; a teacher with an
+    // EMPTY board may still follow (fresh-join landing case).
     sync.on('tabs_update', (msg) => {
       if (!msg || !adoptTabList(msg.tabs)) return;
-      if (msg.active && msg.active !== activeClassTabId) followTeacherTab(msg.active);
+      if (msg.active && msg.active !== activeClassTabId
+        && (!isTeacher() || !boardHasContent())) followTeacherTab(msg.active);
+    });
+
+    // v4.28: a deliberate close from another window (see the close
+    // button in renderClassTabs). This is the ONLY way a tab leaves the
+    // list now — adoptTabList merges and never drops tabs, so a close
+    // needs its own message. The closer also sends tabs_update, which
+    // older peers (replace adoption) use to drop the tab; new peers
+    // drop it here. A close never deletes the cloud row: the board
+    // stays saved until New board clears it.
+    sync.on('tab_closed', (data) => {
+      if (!data || !data.id) return;
+      const idx = classTabs.findIndex((t) => t.id === data.id);
+      if (idx < 0) return;
+      const wasActive = activeClassTabId === data.id;
+      classTabs.splice(idx, 1);
+      if (!classTabs.length) classTabs = defaultClassTabs();
+      if (wasActive) {
+        // The closed tab is already out of the list, so the switch
+        // below saves nothing for it and lands on the first tab,
+        // loading that tab's own board (cached, cloud or blank-first).
+        switchClassTab(classTabs[0].id);
+      } else {
+        renderClassTabs();
+      }
     });
 
     sync.on('instrument_update', (payload) => {
