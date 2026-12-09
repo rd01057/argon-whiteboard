@@ -1,4 +1,8 @@
-# Geometry Whiteboard — Argon v4.29
+# Geometry Whiteboard — Argon v4.30
+
+## v4.30 — what is new (one item, built on v4.29)
+1. **The Rubber now erases straight lines and compass circles too** — before v4.30 it only rubbed freehand and highlighter strokes, so a ruler line or a compass circle would not rub at all. Now rubbing across a straight line cuts it: the middle splits it in two, an end shortens it, the whole line disappears when rubbed away — each surviving piece stays a straight line in the same colour and thickness. An arrow keeps its arrowhead only on the piece that still holds its tip, and a protractor ray keeps its angle label only on the piece still starting at the centre. Rubbing part of a compass circle cuts an arc out of it, centre dot, radius line and "r = x cm" label included. One Undo still restores the whole rub, and students see the same splits. Shapes, text, images and measure segments are still the whole-stroke Eraser's job.
+2. Nothing else changes: the v4.29 batch (compass colour kept local, frameless new tabs, no-gap frames, zoom out to 10%, wheel scrolls while dragging), the v4.28 two-window fix (empty snapshots dropped, tab lists merge, no cross-window follow), the v4.27 tab-switch fix, the compass split, the shared eraser/rubber slider, lasso, pen-tab reset, class-tabs sync, fonts, laser, paste and everything else work exactly as in v4.29.
 
 ## v4.29 — what is new (five items from Rahul's 2026-12-09 batch, built on v4.28)
 1. **The compass pencil point no longer changes colour on its own** — the colour now belongs to each window: picking a pen colour still sets your own pencil colour, but a compass move, a snapshot or a saved board from the other window can no longer overwrite it. With two windows open, each keeps the colour of its own pen.

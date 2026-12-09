@@ -1475,13 +1475,11 @@
   // ---------------------------------------------------------
   function getStrokeBounds(st) {
     if (st.kind === 'circle') {
-      return {
-        x: st.cx - st.r,
-        y: st.cy - st.r,
-        w: st.r * 2,
-        h: st.r * 2,
-        rotation: 0
-      };
+      // v4.30: a rubbed circle is an arc — its box hugs the arc, not
+      // the whole circle it came from. A full circle (no angles) keeps
+      // the old whole-circle box.
+      const b = circleArcBounds(st.cx, st.cy, st.r, circleStartAngle(st), circleEndAngle(st));
+      return { x: b.x, y: b.y, w: b.w, h: b.h, rotation: 0 };
     }
     if (st.kind === 'measure') {
       const minX = Math.min(st.x1, st.x2);
@@ -1867,7 +1865,9 @@
       const st = board.strokes[i];
       if (st.kind === 'circle') {
         const d = dist(wx, wy, st.cx, st.cy);
-        if (Math.abs(d - st.r) <= tol || d <= tol) {
+        // v4.30: a rubbed circle is an arc — a tap only hits where the
+        // arc still is (the centre dot still counts, as drawn).
+        if ((Math.abs(d - st.r) <= tol && angleInArc(Math.atan2(wy - st.cy, wx - st.cx), circleStartAngle(st), circleEndAngle(st))) || d <= tol) {
           return { category: 'stroke', id: st.id, obj: st };
         }
       } else if (st.kind === 'measure') {
@@ -2425,12 +2425,15 @@
     ctx.save();
 
     if (st.kind === 'circle') {
-      // Drawn Compass Circle with center dot, dashed radius line, and "r = x cm" label
+      // Drawn Compass Circle with center dot, dashed radius line, and "r = x cm" label.
+      // v4.30: a circle the rubber has cut survives as an arc (startAngle /
+      // endAngle); a full circle has no angles and draws exactly as before.
+      // The radius line points along the arc's start angle.
       const cCol = displayColor(st.color || '#dc2626');
       ctx.strokeStyle = cCol;
       ctx.lineWidth = st.width || 2.5;
       ctx.beginPath();
-      ctx.arc(st.cx, st.cy, st.r, 0, Math.PI * 2);
+      ctx.arc(st.cx, st.cy, st.r, circleStartAngle(st), circleEndAngle(st));
       ctx.stroke();
 
       // Center vertex point
@@ -2446,7 +2449,7 @@
       ctx.strokeStyle = cCol;
       ctx.beginPath();
       ctx.moveTo(st.cx, st.cy);
-      ctx.lineTo(st.cx + st.r, st.cy);
+      ctx.lineTo(st.cx + st.r * Math.cos(circleStartAngle(st)), st.cy + st.r * Math.sin(circleStartAngle(st)));
       ctx.stroke();
       ctx.restore();
 
@@ -3541,6 +3544,215 @@
   }
   // @rubber-erase-end
 
+  // ---------------------------------------------------------
+  // v4.30 — RUBBER ERASES STRAIGHT LINES + LEGACY CIRCLES TOO
+  // (wishlist item 13). Pure functions, no DOM or board
+  // references, so rubber-lines-v430-test.js can extract this
+  // block verbatim (together with the @rubber-erase block above,
+  // which supplies rubberPointToSegmentDist) and run it in Node.
+  // @rubber-lines-v430-start
+  // Interval of t in [0,1] satisfying lo <= a*t + b <= hi (a linear
+  // function). Returns [lo, hi] or null when no t qualifies.
+  function linearRangeInterval(a, b, lo, hi) {
+    if (Math.abs(a) < 1e-12) return (b >= lo && b <= hi) ? [0, 1] : null;
+    let t1 = (lo - b) / a, t2 = (hi - b) / a;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    const l = Math.max(0, t1), h = Math.min(1, t2);
+    return l <= h + 1e-12 ? [l, h] : null;
+  }
+  // Interval of t in [0,1] satisfying qa*t^2 + qb*t + qc <= 0
+  // (qa > 0, so the solution is the interval between the roots).
+  // Returns [lo, hi] or null.
+  function quadraticLeInterval(qa, qb, qc) {
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc < 0) return null;
+    const s = Math.sqrt(disc);
+    const l = Math.max(0, (-qb - s) / (2 * qa)), h = Math.min(1, (-qb + s) / (2 * qa));
+    return l <= h + 1e-12 ? [l, h] : null;
+  }
+  // Split one straight line by one erase segment. The line is
+  // P(t) = A + t*(B - A), t in [0,1]; the erase is the capsule
+  // (radius r) around the segment (ex1,ey1)->(ex2,ey2). The set of t
+  // the rubber touches is a single interval: the distance from P(t)
+  // to the erase segment is a convex function of t, so {dist <= r}
+  // is one interval, and it is the union of the three exact pieces
+  // below (strip along the erase segment, disk around each end).
+  // Returns null when the line is untouched, otherwise the surviving
+  // pieces in line order (0, 1 or 2 pieces; [] = rubbed away whole).
+  // A graze that removes less than half a pixel of line counts as
+  // untouched, so a tangent touch does not split the line in two
+  // for nothing.
+  function splitLineByErase(x1, y1, x2, y2, ex1, ey1, ex2, ey2, radius) {
+    const vx = x2 - x1, vy = y2 - y1;
+    const len2 = vx * vx + vy * vy;
+    const r = Math.max(0, radius);
+    // A zero-length line is a dot: gone when the rubber covers it.
+    if (len2 < 1e-12) {
+      return rubberPointToSegmentDist(x1, y1, ex1, ey1, ex2, ey2) <= r ? [] : null;
+    }
+    const intervals = [];
+    const edx = ex2 - ex1, edy = ey2 - ey1;
+    const eLen = Math.hypot(edx, edy);
+    if (eLen < 1e-12) {
+      // A tap: the erase is a disk around (ex1, ey1).
+      const q = quadraticLeInterval(len2,
+        2 * (vx * (x1 - ex1) + vy * (y1 - ey1)),
+        (x1 - ex1) * (x1 - ex1) + (y1 - ey1) * (y1 - ey1) - r * r);
+      if (q) intervals.push(q);
+    } else {
+      const ux = edx / eLen, uy = edy / eLen;
+      // Strip: |cross(u, P(t) - C)| <= r AND 0 <= dot(u, P(t) - C) <= eLen.
+      const c0 = ux * (y1 - ey1) - uy * (x1 - ex1);
+      const c1 = ux * vy - uy * vx;
+      const crossI = linearRangeInterval(c1, c0, -r, r);
+      const d0 = ux * (x1 - ex1) + uy * (y1 - ey1);
+      const d1 = ux * vx + uy * vy;
+      const dotI = linearRangeInterval(d1, d0, 0, eLen);
+      if (crossI && dotI) {
+        const l = Math.max(crossI[0], dotI[0]), h = Math.min(crossI[1], dotI[1]);
+        if (l <= h + 1e-12) intervals.push([l, h]);
+      }
+      // Disks around the two ends of the erase segment.
+      const qC = quadraticLeInterval(len2,
+        2 * (vx * (x1 - ex1) + vy * (y1 - ey1)),
+        (x1 - ex1) * (x1 - ex1) + (y1 - ey1) * (y1 - ey1) - r * r);
+      if (qC) intervals.push(qC);
+      const qD = quadraticLeInterval(len2,
+        2 * (vx * (x1 - ex2) + vy * (y1 - ey2)),
+        (x1 - ex2) * (x1 - ex2) + (y1 - ey2) * (y1 - ey2) - r * r);
+      if (qD) intervals.push(qD);
+    }
+    if (!intervals.length) return null;
+    let t0 = Math.min.apply(null, intervals.map((iv) => iv[0]));
+    let t1 = Math.max.apply(null, intervals.map((iv) => iv[1]));
+    t0 = Math.max(0, Math.min(1, t0));
+    t1 = Math.max(0, Math.min(1, t1));
+    if ((t1 - t0) * Math.sqrt(len2) < 0.5) return null;
+    const pieces = [];
+    if (t0 > 1e-9) pieces.push({ x1: x1, y1: y1, x2: x1 + vx * t0, y2: y1 + vy * t0 });
+    if (t1 < 1 - 1e-9) pieces.push({ x1: x1 + vx * t1, y1: y1 + vy * t1, x2: x2, y2: y2 });
+    return pieces;
+  }
+  // Given the original line object and the surviving split pieces (in
+  // line order, from splitLineByErase), build the replacement line
+  // objects (ids are assigned by the caller). The arrowhead lives on
+  // the original x2/y2 end, so only a piece that still holds that end
+  // keeps type 'arrow'; the angle label belongs to the ray from the
+  // origin, so only a piece that still starts at x1/y1 keeps it. All
+  // pieces keep colour, width and dash. (A single surviving piece
+  // always holds exactly one end — the erased stretch is one
+  // contiguous interval — so endpoint comparison, not piece index,
+  // is what decides.)
+  function linePiecesForSplit(ln, pieces) {
+    return pieces.map((piece) => {
+      const holdsEnd = Math.abs(piece.x2 - ln.x2) < 1e-6 && Math.abs(piece.y2 - ln.y2) < 1e-6;
+      const holdsStart = Math.abs(piece.x1 - ln.x1) < 1e-6 && Math.abs(piece.y1 - ln.y1) < 1e-6;
+      const nl = {
+        type: (ln.type === 'arrow' && holdsEnd) ? 'arrow' : 'line',
+        x1: piece.x1, y1: piece.y1, x2: piece.x2, y2: piece.y2,
+        color: ln.color, width: ln.width, dashed: ln.dashed
+      };
+      if (holdsStart && ln.angleLabel) nl.angleLabel = ln.angleLabel;
+      return nl;
+    });
+  }
+  // Legacy compass circles (kind 'circle', centre + radius, no
+  // points) gained start/end angles in v4.30 so a rubbed circle can
+  // survive as an arc. Angles are radians; start is normalised to
+  // [0, 2*pi) and end = start + span, span in (0, 2*pi]. A circle
+  // with no angles is a full circle (start 0, end 2*pi).
+  function circleStartAngle(st) {
+    return st.startAngle === undefined ? 0 : st.startAngle;
+  }
+  function circleEndAngle(st) {
+    return st.endAngle === undefined ? Math.PI * 2 : st.endAngle;
+  }
+  // Is `angle` on the arc from `start` to `end` (end > start)?
+  function angleInArc(angle, start, end) {
+    const span = end - start;
+    if (span >= Math.PI * 2 - 1e-9) return true;
+    let d = (angle - start) % (Math.PI * 2);
+    if (d < 0) d += Math.PI * 2;
+    return d <= span + 1e-9;
+  }
+  // Tight bounding box of an arc (sampled at ~2-degree steps; the
+  // error at the cardinal extrema is under a thousandth of r).
+  function circleArcBounds(cx, cy, r, start, end) {
+    const span = end - start;
+    if (span >= Math.PI * 2 - 1e-9) return { x: cx - r, y: cy - r, w: r * 2, h: r * 2 };
+    const n = Math.max(8, Math.ceil(span / (Math.PI / 90)));
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i <= n; i++) {
+      const a = start + (span * i) / n;
+      const px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  }
+  // Split a legacy compass circle by one erase segment. The circle
+  // is sampled (~2 world px between samples, at least 72 samples);
+  // a sample is erased when it lies within the rubber's radius of
+  // the erase segment. Returns null when the circle is untouched,
+  // [] when it is rubbed away whole, otherwise the surviving arcs
+  // as {start, end} (start in [0, 2*pi), end = start + span).
+  // Boundaries sit halfway between the last surviving sample and
+  // the first erased one, so the gap is at most one sample step
+  // wider than the rubber itself.
+  function splitCircleByErase(cx, cy, r, ex1, ey1, ex2, ey2, radius) {
+    if (!(r > 0)) return null;
+    const n = Math.max(72, Math.min(720, Math.ceil((2 * Math.PI * r) / 2)));
+    const dAngle = (2 * Math.PI) / n;
+    const erased = new Array(n).fill(false);
+    let erasedCount = 0;
+    for (let i = 0; i < n; i++) {
+      const a = i * dAngle;
+      if (rubberPointToSegmentDist(cx + r * Math.cos(a), cy + r * Math.sin(a), ex1, ey1, ex2, ey2) <= radius) {
+        erased[i] = true;
+        erasedCount++;
+      }
+    }
+    if (erasedCount === 0) return null;
+    if (erasedCount === n) return [];
+    // Start scanning just after an erased sample, so no surviving
+    // run wraps the 0/2*pi boundary.
+    let start = 0;
+    while (!erased[start]) start++;
+    const order = [];
+    for (let k = 0; k < n; k++) order.push((start + 1 + k) % n);
+    const arcs = [];
+    let runStart = -1; // position in `order` of the run's first sample
+    for (let k = 0; k < n; k++) {
+      const idx = order[k];
+      if (!erased[idx]) {
+        if (runStart < 0) runStart = k;
+      } else if (runStart >= 0) {
+        const count = k - runStart;
+        let a0 = order[runStart] * dAngle - dAngle / 2;
+        let a1 = a0 + count * dAngle;
+        if (a0 < 0) { a0 += Math.PI * 2; a1 += Math.PI * 2; }
+        arcs.push({ start: a0, end: a1 });
+        runStart = -1;
+      }
+    }
+    return arcs;
+  }
+  // Given a legacy circle object and the surviving arcs (from
+  // splitCircleByErase), build the replacement circle objects (ids
+  // are assigned by the caller). Radius, centre, colour, width and
+  // the radius label all carry over; only the angles change.
+  function circleArcsForSplit(st, arcs) {
+    return arcs.map((arc) => ({
+      kind: 'circle',
+      cx: st.cx, cy: st.cy, r: st.r, rCm: st.rCm, label: st.label,
+      startAngle: arc.start, endAngle: arc.end,
+      color: st.color, width: st.width
+    }));
+  }
+  // @rubber-lines-v430-end
+
   function eraseAtWorldPoint(wx, wy) {
     // v4.24: the whole-stroke eraser's hit radius follows its size slider
     // (default size 4 -> 10 px, exactly today's tolerance).
@@ -3566,17 +3778,34 @@
   }
 
   // v4.24: partial (rubber) erase — apply one erase segment (last pointer
-  // pos -> current pos) to the board's freehand strokes. Only strokes with
-  // a points array are touched (freehand + highlighter); lines, shapes,
-  // text and images are the whole-stroke eraser's job. Local only — the
-  // net result is synced once, on pointer-up (see endPointerInteraction).
-  // Returns true when anything changed.
+  // pos -> current pos) to the board's freehand strokes. v4.30: straight
+  // lines (board.lines — ruler + Lines tab) and legacy compass circles
+  // (kind 'circle', centre + radius, no points) are cut the same way;
+  // shapes, text, images and measure segments are still the
+  // whole-stroke eraser's job. Local only — the net result is synced
+  // once, on pointer-up (see endPointerInteraction). Returns true when
+  // anything changed.
   function rubberEraseSegment(x1, y1, x2, y2) {
     const radius = (uiState.rubberSize || 12) / viewport.zoom;
     let changed = false;
     const next = [];
     for (const st of board.strokes) {
-      if (!st.points || !st.points.length || st.kind === 'circle' || st.kind === 'measure') {
+      if (st.kind === 'circle') {
+        // v4.30: legacy compass circle — rubbing part of it cuts an arc
+        // out; the circle survives as one arc (or more, if the rubber
+        // crossed it twice), each keeping centre, radius and colour.
+        const arcs = splitCircleByErase(st.cx, st.cy, st.r, x1, y1, x2, y2, radius);
+        if (arcs === null) {
+          next.push(st); // untouched — keep the original object (and id)
+          continue;
+        }
+        changed = true;
+        for (const arc of circleArcsForSplit(st, arcs)) {
+          next.push(Object.assign({ id: uid('stroke') }, arc));
+        }
+        continue;
+      }
+      if (!st.points || !st.points.length || st.kind === 'measure') {
         next.push(st);
         continue;
       }
@@ -3597,8 +3826,24 @@
         });
       }
     }
+    // v4.30: straight lines — rubbing across one cuts it; the surviving
+    // pieces stay lines (same colour/width/dash), the arrowhead only on
+    // the piece that still holds the original x2/y2 end.
+    const nextLines = [];
+    for (const ln of board.lines) {
+      const pieces = splitLineByErase(ln.x1, ln.y1, ln.x2, ln.y2, x1, y1, x2, y2, radius);
+      if (pieces === null) {
+        nextLines.push(ln); // untouched — keep the original object (and id)
+        continue;
+      }
+      changed = true;
+      for (const nl of linePiecesForSplit(ln, pieces)) {
+        nextLines.push(Object.assign({ id: uid('line') }, nl));
+      }
+    }
     if (changed) {
       board.strokes = next;
+      board.lines = nextLines;
       requestRender();
     }
     return changed;
@@ -3987,7 +4232,10 @@
           // ids on the board when the drag started — the release sync
           // diffs against this (deletes for vanished originals, adds for
           // the surviving pieces). Intermediate pieces were never sent.
-          startStrokeIds: new Set(board.strokes.map((s) => s.id))
+          startStrokeIds: new Set(board.strokes.map((s) => s.id)),
+          // v4.30: lines get the same snapshot — the release sync diffs
+          // them the same way (line deletes + line_add for survivors).
+          startLineIds: new Set(board.lines.map((l) => l.id))
         };
         rubberEraseSegment(wx, wy, wx, wy);
         return;
@@ -4798,6 +5046,19 @@
       }
       for (const st of board.strokes) {
         if (!act.startStrokeIds.has(st.id)) window.BoardSync.send('stroke_add', st);
+      }
+      // v4.30: lines get the same net-result diff — deletes for the
+      // originals that are gone, line_add for the surviving pieces.
+      // No id is ever both deleted and added, and intermediate pieces
+      // (created and re-rubbed mid-drag) were never sent at all.
+      if (act.startLineIds) {
+        const nowLineIds = new Set(board.lines.map((l) => l.id));
+        for (const id of act.startLineIds) {
+          if (!nowLineIds.has(id)) window.BoardSync.send('object_delete', { category: 'line', id });
+        }
+        for (const ln of board.lines) {
+          if (!act.startLineIds.has(ln.id)) window.BoardSync.send('line_add', ln);
+        }
       }
     }
     // (v4.19: the old 'ruler_line' branch that lived here was dead code —
@@ -9111,7 +9372,9 @@
         pctx.strokeStyle = st.color || '#dc2626';
         pctx.lineWidth = st.width || 2.5;
         pctx.beginPath();
-        pctx.arc(st.cx, st.cy, st.r, 0, Math.PI * 2);
+        // v4.30: a rubbed circle exports as the arc it became, not the
+        // full circle it came from.
+        pctx.arc(st.cx, st.cy, st.r, circleStartAngle(st), circleEndAngle(st));
         pctx.stroke();
       } else if (st.kind === 'measure') {
         pctx.strokeStyle = st.color || '#059669';
