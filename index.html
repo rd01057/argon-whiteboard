@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Argon v4.30 -->
+<!-- Argon v5.0 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Geometry Whiteboard — Live Collaborative Classroom Board</title>
+  <title>Argon — Geometry Whiteboard</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/dist/umd/supabase.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -413,85 +413,446 @@ body[data-theme="dark"] #clearConfirmModal > div, body[data-theme="dark"] #short
 body[data-theme="dark"] #clearConfirmModal h2, body[data-theme="dark"] #shortcutsModal h2 { color: #f8fafc; }
 body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcutsModal p { color: #cbd5e1; }
 
+
+/* ===== Argon v5.0 "Premium Dock" — floating glass cards + bottom dock =====
+   Layout/styling only. Canvas fills the screen; every control floats. */
+body { background: #eef1f8; }
+#boardShell { position: relative; width: 100%; height: 100vh; height: 100dvh; overflow: hidden; }
+#boardMain { position: absolute; inset: 0; background: #f4f6fb; }
+body[data-theme="dark"] #boardMain { background: #0f172a; }
+
+.argon-card {
+  background: rgba(255,255,255,0.82);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  border: 1px solid rgba(255,255,255,0.75);
+  border-radius: 18px;
+  box-shadow: 0 10px 32px rgba(100,116,180,0.16), 0 2px 8px rgba(100,116,180,0.10), inset 0 1px 0 rgba(255,255,255,0.9);
+  color: #1e293b;
+}
+body[data-theme="dark"] .argon-card {
+  background: rgba(30,41,59,0.85); border-color: rgba(148,163,184,0.25); color: #e2e8f0;
+  box-shadow: 0 10px 32px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08);
+}
+
+/* Top-left card */
+#topLeftCard { position: absolute; top: 14px; left: 14px; z-index: 30; padding: 12px 14px 10px; max-width: min(340px, 62vw); }
+.brand-row { display: flex; align-items: center; gap: 10px; }
+.brand-logo {
+  width: 38px; height: 38px; border-radius: 12px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 19px; font-weight: 700; color: #fff;
+  background: linear-gradient(135deg,#7dd3fc 0%,#a78bfa 45%,#f9a8d4 100%);
+  box-shadow: 0 4px 14px rgba(167,139,250,0.45);
+}
+.brand-name { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; color: #0f172a; line-height: 1.1; display: inline; }
+body[data-theme="dark"] .brand-name { color: #f8fafc; }
+#teacherBadge { margin-left: 7px; vertical-align: 3px; background: #ccfbf1 !important; color: #0f766e !important; }
+#activeRoomLabel { font-size: 11px; font-weight: 500; color: #64748b; margin-top: 1px; }
+#classTabBar {
+  display: flex; gap: 6px; padding: 8px 0 0; margin-top: 9px;
+  background: transparent; border: none; border-top: 1px solid rgba(148,163,184,0.22);
+  overflow-x: auto; min-height: 0; align-items: center; scrollbar-width: none;
+}
+#classTabBar::-webkit-scrollbar { display: none; }
+#classTabBar > span:first-child { display: none; }
+#classTabBarInner { flex-wrap: nowrap !important; }
+.class-tab-btn {
+  padding: 6px 14px; border-radius: 999px; border: 1px solid transparent;
+  background: rgba(241,245,249,0.9); font-size: 12.5px; font-weight: 600; color: #475569;
+}
+.class-tab-btn.active {
+  background: #ffffff; color: #0f172a; border-color: rgba(148,163,184,0.35);
+  box-shadow: 0 3px 10px rgba(100,116,180,0.20);
+}
+.class-tab-add { background: rgba(219,234,254,0.9); color: #1d4ed8; }
+body[data-theme="dark"] .class-tab-btn { background: rgba(51,65,85,0.9); color: #cbd5e1; }
+body[data-theme="dark"] .class-tab-btn.active { background: #e2e8f0; color: #0f172a; }
+
+/* Top-right */
+#topRightWrap { position: absolute; top: 14px; right: 14px; z-index: 30; display: flex; gap: 10px; align-items: flex-start; }
+#topRightCard { padding: 10px 12px; width: 196px; display: flex; flex-direction: column; gap: 7px; }
+#btnToggleSyncBar {
+  display: inline-flex; align-items: center; gap: 7px; align-self: flex-start;
+  padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  background: rgba(240,253,244,0.95); border: 1px solid rgba(134,239,172,0.6);
+  font-size: 12.5px; font-weight: 700; color: #166534;
+}
+#btnToggleSyncBar.active { background: #dcfce7; }
+#peerCountBadge { background: transparent !important; border: none !important; color: #64748b !important; font-weight: 600; padding: 0 !important; }
+.sync-code-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.sync-code-label { color: #64748b; font-weight: 500; }
+#roomCodeInput {
+  flex: 1; min-width: 0; padding: 3px 7px; border-radius: 8px;
+  border: 1px solid rgba(148,163,184,0.35); background: rgba(255,255,255,0.75);
+  font-family: 'JetBrains Mono', monospace; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; font-size: 12.5px; color: #0f172a; outline: none;
+}
+body[data-theme="dark"] #roomCodeInput { background: rgba(15,23,42,0.7); color: #f8fafc; }
+.lock-btn {
+  width: 28px; height: 28px; border-radius: 9px; border: 1px solid rgba(148,163,184,0.35);
+  background: rgba(255,255,255,0.75); cursor: pointer; font-size: 13px; flex-shrink: 0;
+}
+.sync-actions-row { display: flex; gap: 6px; }
+.sync-row-btn {
+  flex: 1; padding: 5px 8px; border-radius: 9px; cursor: pointer;
+  border: 1px solid rgba(148,163,184,0.30); background: rgba(248,250,252,0.9);
+  font-size: 12px; font-weight: 600; color: #334155; white-space: nowrap;
+}
+.sync-row-btn:hover { background: #eff6ff; color: #1d4ed8; }
+body[data-theme="dark"] .sync-row-btn, body[data-theme="dark"] .lock-btn { background: rgba(51,65,85,0.9); color: #e2e8f0; }
+#cloudStatusLine { font-size: 11px; color: #64748b; width: auto; }
+#topRightIcons { display: flex; gap: 4px; padding: 7px; align-items: center; }
+.top-icon-btn {
+  width: 40px; height: 40px; border-radius: 12px; border: 1px solid transparent;
+  background: transparent; font-size: 18px; cursor: pointer; position: relative; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+.top-icon-btn:hover { background: rgba(219,234,254,0.85); transform: translateY(-1px); }
+.top-icon-btn.icon-green { background: rgba(209,250,229,0.9); }
+.top-icon-btn.icon-red { background: rgba(254,226,226,0.95); }
+#voiceStackCol { flex-direction: row; gap: 4px; }
+
+/* Room setup drawer */
+#syncBarDrawer {
+  position: absolute; top: 196px; right: 14px; z-index: 35;
+  width: min(320px, 88vw); padding: 14px; display: flex; flex-direction: column; gap: 9px;
+}
+#syncBarDrawer.hidden { display: none; }
+.sync-drawer-title { font-size: 13px; font-weight: 700; color: #1d4ed8; }
+#syncBarDrawer input[type="text"], #syncBarDrawer input[type="password"] {
+  width: 100%; padding: 8px 10px; border-radius: 10px; font-size: 12px;
+  border: 1px solid rgba(148,163,184,0.4); background: rgba(255,255,255,0.85); color: #0f172a; outline: none;
+}
+body[data-theme="dark"] #syncBarDrawer input { background: rgba(15,23,42,0.8); color: #f8fafc; }
+.sync-drawer-btns { display: flex; gap: 8px; }
+.sync-drawer-btns button { flex: 1; padding: 8px; border-radius: 10px; font-weight: 700; font-size: 12.5px; }
+
+/* Bottom dock + sub-toolbar */
+#bottomBar {
+  position: absolute; left: 14px; bottom: 14px; z-index: 30;
+  display: flex; gap: 10px; align-items: stretch;
+  max-width: calc(100vw - 352px);
+}
+#bottomDock { display: flex; gap: 3px; padding: 9px 10px; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+#bottomDock::-webkit-scrollbar { display: none; }
+.dock-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  min-width: 66px; padding: 7px 4px 5px; border-radius: 14px; cursor: pointer;
+  border: 2px solid transparent; background: transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+.dock-btn:hover { transform: translateY(-1px); }
+.dock-ico {
+  width: 42px; height: 42px; border-radius: 13px; font-size: 19px;
+  display: flex; align-items: center; justify-content: center; color: #334155;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.85), 0 2px 6px rgba(100,116,180,0.14);
+}
+.dock-label { font-size: 10.5px; font-weight: 600; color: #475569; line-height: 1.15; text-align: center; max-width: 72px; }
+body[data-theme="dark"] .dock-label { color: #cbd5e1; }
+.dock-select .dock-ico { background: #dbeafe; }
+.dock-pen .dock-ico { background: #ffe4e6; }
+.dock-shapes .dock-ico { background: #d1fae5; }
+.dock-frames .dock-ico { background: #ffedd5; }
+.dock-instruments .dock-ico { background: #ede9fe; }
+.dock-3d .dock-ico { background: #ccfbf1; }
+.dock-textbox .dock-ico { background: #fef9c3; font-weight: 700; font-family: Georgia, serif; }
+.dock-btn.active { background: rgba(255,255,255,0.92); border-color: #5eead4; box-shadow: 0 6px 18px rgba(45,212,191,0.28); }
+.dock-select.active { border-color: #93c5fd; box-shadow: 0 6px 18px rgba(147,197,253,0.4); }
+.dock-pen.active { border-color: #fda4af; box-shadow: 0 6px 18px rgba(253,164,175,0.45); }
+.dock-shapes.active { border-color: #6ee7b7; box-shadow: 0 6px 18px rgba(110,231,183,0.45); }
+.dock-frames.active { border-color: #fdba74; box-shadow: 0 6px 18px rgba(253,186,116,0.45); }
+.dock-instruments.active { border-color: #c4b5fd; box-shadow: 0 6px 18px rgba(196,181,253,0.5); }
+.dock-textbox.active { border-color: #fde047; box-shadow: 0 6px 18px rgba(253,224,71,0.45); }
+body[data-theme="dark"] .dock-btn.active { background: rgba(51,65,85,0.95); }
+
+#contextSubBar {
+  position: relative; display: flex; align-items: center;
+  padding: 10px 34px 10px 14px; min-height: 0; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+}
+#contextSubBar > [data-tab-panel] { flex-wrap: wrap; row-gap: 7px; }
+#btnCollapseSubBar {
+  position: absolute; top: 6px; right: 7px; width: 22px; height: 22px;
+  border-radius: 8px; border: 1px solid rgba(148,163,184,0.35);
+  background: rgba(248,250,252,0.9); color: #64748b; cursor: pointer; font-size: 12px; line-height: 1; z-index: 2;
+}
+#contextSubBar.subbar-collapsed > [data-tab-panel] { display: none !important; }
+#contextSubBar.subbar-collapsed { padding: 10px 12px; min-width: 46px; }
+#contextSubBar.subbar-collapsed #btnCollapseSubBar { position: static; transform: rotate(180deg); }
+.subtool-btn { border-radius: 10px; }
+.tool-cluster { border-radius: 12px; background: rgba(241,245,249,0.75); }
+
+/* Bottom-right card */
+#bottomRightCard {
+  position: absolute; right: 14px; bottom: 14px; z-index: 30;
+  width: 308px; padding: 11px 13px; display: flex; flex-direction: column; gap: 9px;
+}
+.readouts-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.readout-pill { background: rgba(241,245,249,0.9); border-color: rgba(148,163,184,0.3); }
+.actions-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+.act-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 6px 2px 4px; border-radius: 11px; border: 1px solid transparent !important;
+  background: transparent !important; box-shadow: none !important; cursor: pointer;
+  font-size: 10.5px; font-weight: 600; color: #475569;
+}
+.act-btn:hover { background: rgba(219,234,254,0.8) !important; color: #1d4ed8; }
+.act-btn.active { background: #2563eb !important; color: #fff !important; }
+.act-btn.icon-disabled { opacity: 0.35; pointer-events: none; }
+.act-ico { font-size: 17px; line-height: 1.15; }
+.act-label { line-height: 1.1; }
+body[data-theme="dark"] .act-btn { color: #cbd5e1; }
+#floatingZoomHud {
+  position: static; display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 8px; border-radius: 999px;
+  background: rgba(241,245,249,0.9); border: 1px solid rgba(148,163,184,0.3);
+  box-shadow: none; backdrop-filter: none;
+}
+body[data-theme="dark"] #floatingZoomHud { background: rgba(51,65,85,0.9); border-color: rgba(148,163,184,0.3); }
+
+/* Student view: no dock/sub-toolbar/teacher actions; canvas dominant */
+body.student-mode #bottomDock, body.student-mode #contextSubBar { display: none; }
+body.student-mode .actions-grid { display: none; }
+body.student-mode #bottomRightCard { width: auto; }
+
+/* Narrow / portrait (students' phones, small windows) */
+@media (max-width: 1100px) {
+  #bottomBar { max-width: calc(100vw - 28px); right: 14px; bottom: 202px; }
+  #bottomRightCard { width: 308px; }
+}
+@media (max-width: 720px) {
+  #topLeftCard { top: 8px; left: 8px; padding: 8px 10px 7px; max-width: 54vw; }
+  .brand-logo { width: 30px; height: 30px; font-size: 15px; border-radius: 9px; }
+  .brand-name { font-size: 16px; }
+  #activeRoomLabel { display: none; }
+  #topRightWrap { top: 8px; right: 8px; flex-direction: column; align-items: flex-end; gap: 6px; }
+  #topRightCard { width: 168px; padding: 8px 10px; }
+  .top-icon-btn { width: 34px; height: 34px; font-size: 16px; }
+  #syncBarDrawer { top: 252px; right: 8px; }
+  #bottomBar { left: 8px; right: 8px; bottom: 118px; flex-direction: column-reverse; gap: 7px; }
+  #bottomDock { padding: 6px 7px; }
+  .dock-btn { min-width: 54px; padding: 5px 2px 4px; }
+  .dock-ico { width: 34px; height: 34px; font-size: 16px; border-radius: 10px; }
+  .dock-label { font-size: 9.5px; max-width: 58px; }
+  #contextSubBar { max-height: 30vh; overflow-y: auto; padding: 8px 32px 8px 10px; }
+  #bottomRightCard { right: 8px; bottom: 8px; left: 8px; width: auto; padding: 8px 10px; }
+  .readouts-row { display: none; }
+  .actions-grid { grid-template-columns: repeat(10, 1fr); }
+  .act-label { display: none; }
+  body.student-mode #bottomBar { display: none; }
+  body.student-mode #bottomRightCard { left: auto; }
+}
+
   </style>
 </head>
 
-<body class="flex flex-col h-screen w-screen overflow-hidden select-none bg-slate-50">
+<body class="h-screen w-screen overflow-hidden select-none">
+  <!-- Argon v5.0 "Premium Dock": floating glass cards + bottom dock.
+       Layout/styling only — every control keeps its v4.30 id, classes and
+       handlers; interactive.js/sync.js logic is unchanged. -->
+  <div id="boardShell">
+    <main id="boardMain" class="relative w-full h-full overflow-hidden">
 
-  <!-- TOP NAVIGATION & TOOL BAR -->
-  <header class="bg-white border-b border-slate-200 z-30 shadow-sm flex-shrink-0">
-    <!-- Row 1: App Title, Live Readouts, Utility Actions & Room Sync -->
-    <div class="px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto scrollbar-thin">
-      <!-- Brand Title -->
-      <div class="flex items-center gap-2.5 flex-shrink-0">
-        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-700 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+        <canvas id="boardCanvas"></canvas>
+
+        <!-- v4.12: Minimalist Floating Zoom & Frame Jumper HUD Pill (Bottom-Right) -->
+<!-- v5.0: zoom/frame HUD moved to the bottom-right card -->
+
+        <!-- v4.8: class chat — text + pictures over the same live room. -->
+        <section id="chatPanel" aria-label="Class messages">
+          <div class="chat-panel-inner flex flex-col h-full rounded-2xl shadow-xl border overflow-hidden" style="width:min(340px, 86vw)">
+            <div class="chat-panel-header flex items-center justify-between px-3.5 py-2.5">
+              <span class="text-sm font-bold">Class Messages</span>
+              <button type="button" id="btnChatClose" class="text-lg leading-none px-2 py-1 rounded hover:bg-slate-200/50 dark:hover:bg-slate-700/50" title="Close messages">✕</button>
+            </div>
+            <div id="chatList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2"></div>
+            <div class="flex items-center gap-1.5 p-2 border-t border-slate-200/60 dark:border-slate-700/60">
+              <button type="button" id="btnChatAddImage" title="Send a picture">+</button>
+              <input id="chatInput" type="text" placeholder="Message the class…" autocomplete="off" maxlength="500">
+              <button type="button" id="btnChatSend" title="Send">➤</button>
+              <input id="chatImageInput" type="file" accept="image/*" multiple hidden>
+            </div>
+          </div>
+        </section>
+
+        <!-- v4.8: big-picture view — scroll to zoom, tap outside the picture to close. -->
+        <div id="imageLightbox" class="absolute inset-0 z-50 bg-slate-900/90 items-center justify-center">
+          <img id="lightboxImg" src="" alt="Shared picture">
+          <div class="absolute top-3 right-3 flex gap-2">
+            <button type="button" id="btnLightboxZoomOut" class="lightbox-btn" title="Zoom out">−</button>
+            <button type="button" id="btnLightboxZoomIn" class="lightbox-btn" title="Zoom in">+</button>
+            <button type="button" id="btnLightboxReset" class="lightbox-btn" title="Fit to screen">⟲</button>
+            <button type="button" id="btnLightboxClose" class="lightbox-btn" title="Close">✕</button>
+          </div>
+          <div class="absolute bottom-3 left-1/2 -translate-x-1/2 text-white/80 text-xs">Scroll to zoom · drag to move · tap outside the picture to close</div>
+        </div>
+
+        <!-- v4.17: teacher password — one password per room, set once by the teacher, every device must match it. -->
+        <div id="teacherPinModal" class="absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] items-center justify-center p-4">
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-5">
+            <h2 id="teacherPinTitle" class="text-sm font-bold text-slate-900">Teacher mode</h2>
+            <p id="teacherPinText" class="text-xs text-slate-500 mt-1">Enter the teacher password for this room to control the board.</p>
+            <input id="teacherPinInput" type="password" autocomplete="off" placeholder="Teacher password" class="mt-3">
+            <input id="teacherPinConfirm" type="password" autocomplete="off" placeholder="Repeat the password" class="mt-2 hidden">
+            <input id="teacherPinInput2" type="password" autocomplete="off" placeholder="Repeat the new password" class="mt-2 hidden">
+            <p id="teacherPinError" class="text-xs text-red-600 mt-2 hidden"></p>
+            <div class="flex gap-2 mt-4">
+              <button type="button" id="btnTeacherPinSubmit" class="flex-1 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold">Unlock</button>
+              <button type="button" id="btnTeacherPinCancel" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold">Cancel</button>
+            </div>
+            <button type="button" id="btnTeacherPinChange" class="hidden mt-3 text-xs text-blue-600 dark:text-blue-400 hover:underline">Change password</button>
+          </div>
+        </div>
+
+        <!-- In-Page Toast Notification -->
+        <div id="toastBanner" class="hidden opacity-0 transition-opacity duration-200 absolute top-4 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white px-4 py-2 rounded-full shadow-lg text-xs font-medium flex items-center gap-2 pointer-events-none border border-slate-700/60">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span id="toastText">Ready</span>
+        </div>
+
+        <!-- In-Page Clear Drawings Confirmation Modal -->
+        <div id="clearConfirmModal" class="hidden absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-5">
+            <h2 class="text-sm font-bold text-slate-900">Clear all drawings on the board?</h2>
+            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              This removes freehand strokes, drawn compass circles, shapes, and lines for everyone in the room. Geometry instruments (protractor, ruler, compass), frames, and images stay on the board.
+            </p>
+            <div class="mt-4 flex items-center justify-end gap-2">
+              <button type="button" id="btnConfirmClearNo" class="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+                Cancel
+              </button>
+              <button type="button" id="btnConfirmClearYes" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700">
+                Clear drawings
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- v4.12: Keyboard Shortcuts & Gestures Quick Reference Modal -->
+        <div id="shortcutsModal" class="hidden absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-5 text-xs">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="text-sm font-bold text-slate-900">Shortcuts &amp; Classroom Controls</h2>
+              <button type="button" id="btnShortcutsClose" class="text-base leading-none px-2 py-0.5 rounded hover:bg-slate-200/50">✕</button>
+            </div>
+            <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-slate-600 dark:text-slate-300">
+              <div><strong class="text-slate-900 dark:text-white">V / P / S / F / I / T</strong> — Switch tools</div>
+              <div><strong class="text-slate-900 dark:text-white">L / E</strong> — Laser pointer / Eraser</div>
+              <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + Z / Y</strong> — Undo / Redo</div>
+              <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + D</strong> — Clone selected</div>
+              <div><strong class="text-slate-900 dark:text-white">Right-drag / Space</strong> — Pan board</div>
+              <div><strong class="text-slate-900 dark:text-white">Left-drag (Select)</strong> — Marquee box</div>
+              <div><strong class="text-slate-900 dark:text-white">Right-click Frame</strong> — Lock / Colour</div>
+              <div><strong class="text-slate-900 dark:text-white">Alt + Drag Frame</strong> — Bypass snap</div>
+              <div><strong class="text-slate-900 dark:text-white">[ / ]</strong> — Previous / Next frame</div>
+              <div><strong class="text-slate-900 dark:text-white">Del / Backspace</strong> — Delete item</div>
+            </div>
+          </div>
+        </div>
+    </main>
+
+    <!-- Top-left card: brand + class tabs -->
+    <div id="topLeftCard" class="argon-card" aria-label="Argon and class tabs">
+      <div class="brand-row">
+        <div class="brand-logo">
           △
         </div>
-        <div class="hidden sm:block">
+        <div class="brand-text">
           <div class="flex items-center gap-1.5">
-            <h1 class="text-sm font-bold text-slate-900 leading-tight tracking-tight">Geometry Whiteboard</h1>
+            <h1 class="brand-name">Argon</h1>
             <span id="teacherBadge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold tracking-wide uppercase">Teacher</span>
           </div>
           <p id="activeRoomLabel" class="text-[11px] font-medium text-slate-500 leading-none mt-0.5">Offline / Solo</p>
         </div>
       </div>
-
-      <!-- Live Geometry Readouts Bar -->
-      <div class="flex items-center gap-1.5 flex-shrink-0">
-        <span id="readoutProtractor" class="readout-pill" title="Live Protractor Angle">∠ 55.0°</span>
-        <span id="readoutCompass" class="readout-pill" title="Live Compass Radius">r = 5.00 cm</span>
-        <span id="readoutLine" class="readout-pill hidden md:inline-flex" title="Measured / Selected Line Length">L = 0.00 cm</span>
       </div>
+      <div id="classTabBar" aria-label="Class tabs">
+        <span class="text-xs font-semibold text-slate-500 flex-shrink-0">Classes:</span>
+        <div id="classTabBarInner" class="flex items-center gap-1.5 flex-wrap"></div>
+      </div>
+    </div>
 
-      <!-- Right Utility Actions: Pan, Spotlight, Bring Students, Board Actions, Theme, Room Sync, Export PDF -->
-      <div class="flex items-center gap-1.5 flex-shrink-0">
-        <button type="button" id="btnPanMode" class="subtool-btn" title="Toggle 1-Finger / Mouse Drag Board Panning (Spacebar)">
-          <span>✋</span><span class="hidden lg:inline">Pan</span>
-        </button>
-
-        <!-- v4.12 ADDITION: Teacher "Bring Students Here" & Frame Spotlight Curtain -->
-        <button type="button" id="btnBringStudents" class="subtool-btn teacher-only text-indigo-600 border-indigo-200 hover:bg-indigo-50" title="Sync all connected students' viewports to your current frame/view">
-          <span>📡</span><span class="hidden xl:inline">Focus class</span>
-        </button>
-        <button type="button" id="btnToggleSpotlight" class="subtool-btn teacher-only" title="Toggle step-by-step Spotlight Curtain over the working frame">
-          <span>🎭</span><span class="hidden xl:inline">Curtain</span>
-        </button>
-
-        <div class="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 teacher-only"></div>
-
-        <button type="button" id="btnDeleteSelected" class="subtool-btn teacher-only text-red-600 border-red-200 hover:bg-red-50 opacity-40 pointer-events-none" title="Delete Selected Object (Delete / Backspace)">
-          <span>🗑</span><span class="hidden xl:inline">Delete</span>
-        </button>
-        <button type="button" id="btnClearDrawings" class="subtool-btn teacher-only text-amber-700 border-amber-200 hover:bg-amber-50" title="Clear Drawings (Keeps Instruments, Frames & Images)">
-          <span>🧹</span><span class="hidden md:inline">Clear</span>
-        </button>
-        <button type="button" id="btnNewBoard" class="subtool-btn teacher-only text-amber-700 border-amber-200 hover:bg-amber-50" title="New board: clears this tab's board and its cloud copy (with confirm)">
-          <span>🆕</span><span class="hidden xl:inline">New</span>
-        </button>
-
-        <div class="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5"></div>
-
-        <button type="button" id="btnShortcutsHelp" class="subtool-btn" title="Keyboard shortcuts & gestures (?)">
-          <span>⌨</span>
-        </button>
-        <button type="button" id="btnThemeToggle" class="subtool-btn" title="Switch to light theme">
-          <span>☀</span>
-        </button>
+    <!-- Top-right: live/room card + icon card -->
+    <div id="topRightWrap">
+      <div id="topRightCard" class="argon-card" aria-label="Room sync">
         <button type="button" id="btnToggleSyncBar" class="subtool-btn bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100" title="Toggle Supabase Realtime Room Sync Drawer">
           <span id="syncStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
           <span id="syncStatusBadge" class="text-xs font-semibold">Room Sync</span>
           <span id="peerCountBadge" class="text-[11px] bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-blue-200 dark:border-slate-600 text-slate-600 dark:text-slate-300">1 device</span>
         </button>
-
-        <!-- v4.1: Export PDF stays top-right -->
-        <div id="topRightStack">
-          <button type="button" id="btnExportPdf" class="icon-btn teacher-only" style="width:34px;height:34px;font-size:15px;border-radius:8px;" title="Export Frames to PDF">📥</button>
+        <div class="sync-code-row">
+          <span class="sync-code-label">Code:</span>
+        <input
+          type="text"
+          id="roomCodeInput"
+          placeholder="ROOM CODE"
+          maxlength="12"
+          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-white font-mono uppercase w-28 text-xs focus:outline-none focus:border-blue-400"
+        />
+          <button type="button" id="btnTeacherMode" class="lock-btn" title="Teacher mode — enter password">🔒</button>
         </div>
+        <div class="sync-actions-row">
+          <button type="button" id="btnCopyLink" class="sync-row-btn">🔗 Copy Link</button>
+          <button type="button" id="btnSaveCloudNow" class="sync-row-btn teacher-only" title="Save the current board to cloud now">☁ Save</button>
+        </div>
+      <div id="cloudStatusLine" class="w-full text-[11px] text-slate-400">Cloud: never saved yet</div>
+      </div>
+      <div id="topRightIcons" class="argon-card" aria-label="Board actions">
+        <button type="button" id="btnAddImage" class="top-icon-btn teacher-only" title="Add Images">🖼</button>
+        <button type="button" id="btnExportPdf" class="top-icon-btn teacher-only" title="Export Frames to PDF">📥</button>
+        <button type="button" id="btnChat" class="top-icon-btn" style="position:relative" title="Class Messages">💬<span id="chatUnreadBadge" class="chat-unread-badge hidden">0</span></button>
+      <div id="voiceStackCol">
+        <button type="button" id="btnVoiceCall" class="top-icon-btn icon-green" title="Voice call">📞</button>
+        <div id="voiceStack" class="flex gap-1.5" style="display:none">
+          <button type="button" id="btnVoiceLeave" class="top-icon-btn icon-red" title="Leave voice call">📞</button>
+          <button type="button" id="btnVoiceMic" class="top-icon-btn" title="Mic on">🎤</button>
+          <button type="button" id="btnVoiceSpeaker" class="top-icon-btn" title="Speaker on">🔊</button>
+        </div>
+      </div>
       </div>
     </div>
 
-    <!-- Row 2: Contextual Sub-Toolbar for Active Tab (Calm, grouped, single-row layout) -->
-    <div id="contextSubBar" class="px-3 py-1.5 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
+    <!-- Room setup drawer (Supabase keys + create/join), toggled by the Live pill -->
+    <div id="syncBarDrawer" class="argon-card hidden" aria-label="Room setup">
+      <div class="sync-drawer-title">⚡ Live Room Sync setup</div>
+        <input
+          type="text"
+          id="supabaseUrlInput"
+          placeholder="Supabase Project URL (https://xyz.supabase.co)"
+          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-100 placeholder-slate-400 w-60 text-xs focus:outline-none focus:border-blue-400"
+        />
+        <input
+          type="password"
+          id="supabaseKeyInput"
+          placeholder="Supabase anon public key"
+          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-100 placeholder-slate-400 w-52 text-xs focus:outline-none focus:border-blue-400"
+        />
+      <div class="sync-drawer-btns">
+        <button type="button" id="btnCreateRoom" class="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-semibold transition teacher-only">
+          Create room
+        </button>
+        <button type="button" id="btnJoinRoom" class="px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+          Join room
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom dock + floating sub-toolbar -->
+    <div id="bottomBar">
+      <nav id="bottomDock" class="argon-card" aria-label="Board Tools">
+        <button type="button" data-tab-btn="select" class="dock-btn dock-select teacher-only active" title="Select &amp; Move (V)"><span class="dock-ico">↖</span><span class="dock-label">Select</span></button>
+        <button type="button" data-tab-btn="pen" class="dock-btn dock-pen teacher-only " title="Pen, Highlighter, Laser &amp; Eraser (P)"><span class="dock-ico">✎</span><span class="dock-label">Pen</span></button>
+        <button type="button" data-tab-btn="shapes" class="dock-btn dock-shapes teacher-only " title="2D Shapes &amp; Lines (S)"><span class="dock-ico">◇</span><span class="dock-label">Shapes &amp; Lines</span></button>
+        <button type="button" data-tab-btn="frames" class="dock-btn dock-frames teacher-only " title="Frames &amp; Grids (F)"><span class="dock-ico">⊞</span><span class="dock-label">Frames &amp; Grids</span></button>
+        <button type="button" data-tab-btn="instruments" class="dock-btn dock-instruments teacher-only " title="Geometry Instruments (I)"><span class="dock-ico">📐</span><span class="dock-label">Instruments</span></button>
+        <button type="button" data-tab-btn="3d" class="dock-btn dock-3d teacher-only " title="3D Solids &amp; Nets"><span class="dock-ico">🧊</span><span class="dock-label">3D Solids</span></button>
+        <button type="button" data-tab-btn="textbox" class="dock-btn dock-textbox teacher-only " title="Text Box &amp; Symbols (T)"><span class="dock-ico">T</span><span class="dock-label">Text Box</span></button>
+      </nav>
+      <div id="contextSubBar" class="argon-card">
+        <button type="button" id="btnCollapseSubBar" title="Hide / show the tool options">▾</button>
+
 
       <!-- SELECT TAB PANEL -->
       <div data-tab-panel="select" class="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400 flex-wrap">
@@ -664,8 +1025,8 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
 
         <!-- v4.12 ADDITION: Frame Paper Style selector (Grid / Isometric Dots / Lined / Blank) -->
         <div class="tool-cluster" role="group" aria-label="Frame Paper Pattern">
-          <button type="button" data-frame-pattern="grid" class="subtool-btn active" title="Standard 1cm Square Grid">⊞ Grid</button>
-          <button type="button" data-frame-pattern="dots" class="subtool-btn" title="Isometric / Dot Grid for 3D & Geometry">∷ Dots</button>
+          <button type="button" data-frame-pattern="grid" class="subtool-btn" title="Standard 1cm Square Grid">⊞ Grid</button>
+          <button type="button" data-frame-pattern="dots" class="subtool-btn active" title="Isometric / Dot Grid for 3D & Geometry">∷ Dots</button>
           <button type="button" data-frame-pattern="lined" class="subtool-btn" title="Ruled Notebook Lines">≡ Lined</button>
           <button type="button" data-frame-pattern="blank" class="subtool-btn" title="Plain Blank Frame">▢ Blank</button>
         </div>
@@ -745,98 +1106,30 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <button type="button" data-math-sym="³" class="subtool-btn" title="Insert Cubed">x³</button>
         </div>
       </div>
-
+      </div>
     </div>
 
-    <!-- Row 3: Collapsible Supabase Realtime Broadcast Sync Bar (Hidden by default once configured or toggled) -->
-    <div id="syncBarDrawer" class="px-3 py-2 bg-slate-900 text-slate-100 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="font-semibold text-blue-400">⚡ Live Room Sync:</span>
-        <input
-          type="text"
-          id="supabaseUrlInput"
-          placeholder="Supabase Project URL (https://xyz.supabase.co)"
-          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-100 placeholder-slate-400 w-60 text-xs focus:outline-none focus:border-blue-400"
-        />
-        <input
-          type="password"
-          id="supabaseKeyInput"
-          placeholder="Supabase anon public key"
-          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-100 placeholder-slate-400 w-52 text-xs focus:outline-none focus:border-blue-400"
-        />
+    <!-- Bottom-right card: readouts, actions, undo/redo, frame + zoom -->
+    <div id="bottomRightCard" class="argon-card" aria-label="Board controls">
+      <div class="readouts-row">
+        <span id="readoutProtractor" class="readout-pill" title="Live Protractor Angle">∠ 55.0°</span>
+        <span id="readoutCompass" class="readout-pill" title="Live Compass Radius">r = 5.00 cm</span>
+        <span id="readoutLine" class="readout-pill hidden md:inline-flex" title="Measured / Selected Line Length">L = 0.00 cm</span>
       </div>
-
-      <div class="flex flex-wrap items-center gap-1.5">
-        <input
-          type="text"
-          id="roomCodeInput"
-          placeholder="ROOM CODE"
-          maxlength="12"
-          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-white font-mono uppercase w-28 text-xs focus:outline-none focus:border-blue-400"
-        />
-        <button type="button" id="btnCreateRoom" class="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-semibold transition teacher-only">
-          Create room
-        </button>
-        <button type="button" id="btnJoinRoom" class="px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
-          Join room
-        </button>
-        <button type="button" id="btnCopyLink" class="px-3 py-1 rounded-md bg-slate-700 hover:bg-slate-600 text-slate-100 font-medium transition">
-          🔗 Copy link
-        </button>
-        <button type="button" id="btnSaveCloudNow" class="px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-semibold transition teacher-only" title="Save the current board to cloud now">
-          ☁ Save now
+      <div class="actions-grid">
+        <button type="button" id="btnPanMode" class="act-btn subtool-btn" title="Toggle 1-Finger / Mouse Drag Board Panning (Spacebar)"><span class="act-ico">✋</span><span class="act-label">Pan</span></button>
+        <button type="button" id="btnBringStudents" class="act-btn subtool-btn teacher-only text-indigo-600 border-indigo-200 hover:bg-indigo-50" title="Sync all connected students' viewports to your current frame/view"><span class="act-ico">📡</span><span class="act-label">Focus</span></button>
+        <button type="button" id="btnToggleSpotlight" class="act-btn subtool-btn teacher-only" title="Toggle step-by-step Spotlight Curtain over the working frame"><span class="act-ico">🎭</span><span class="act-label">Curtain</span></button>
+        <button type="button" id="btnDeleteSelected" class="act-btn subtool-btn teacher-only text-red-600 border-red-200 hover:bg-red-50 opacity-40 pointer-events-none" title="Delete Selected Object (Delete / Backspace)"><span class="act-ico">🗑</span><span class="act-label">Delete</span></button>
+        <button type="button" id="btnClearDrawings" class="act-btn subtool-btn teacher-only text-amber-700 border-amber-200 hover:bg-amber-50" title="Clear Drawings (Keeps Instruments, Frames & Images)"><span class="act-ico">🧹</span><span class="act-label">Clear</span></button>
+        <button type="button" id="btnNewBoard" class="act-btn subtool-btn teacher-only text-amber-700 border-amber-200 hover:bg-amber-50" title="New board: clears this tab's board and its cloud copy (with confirm)"><span class="act-ico">＋</span><span class="act-label">New</span></button>
+        <button type="button" id="btnUndo" class="act-btn teacher-only" title="Undo (Ctrl/Cmd+Z)"><span class="act-ico">↩</span><span class="act-label">Undo</span></button>
+        <button type="button" id="btnRedo" class="act-btn teacher-only" title="Redo (Ctrl/Cmd+Y)"><span class="act-ico">↪</span><span class="act-label">Redo</span></button>
+        <button type="button" id="btnShortcutsHelp" class="act-btn subtool-btn" title="Keyboard shortcuts & gestures (?)"><span class="act-ico">⌨</span><span class="act-label">Keys</span></button>
+        <button type="button" id="btnThemeToggle" class="act-btn subtool-btn" title="Switch to light theme">
+          <span>☀</span>
         </button>
       </div>
-      <div id="cloudStatusLine" class="w-full text-[11px] text-slate-400">Cloud: never saved yet</div>
-    </div>
-  </header>
-
-  <!-- v4 layout: left icon-only toolbar + class tabs above the board -->
-  <div id="boardShell" class="flex flex-1 overflow-hidden">
-    <aside id="leftToolbar" aria-label="Board Tools">
-      <button type="button" data-tab-btn="select" class="icon-btn left-tool-btn teacher-only active" title="Select & Move (V)">↖</button>
-      <button type="button" data-tab-btn="pen" class="icon-btn left-tool-btn teacher-only" title="Pen, Highlighter, Laser & Eraser (P)">✎</button>
-      <button type="button" data-tab-btn="shapes" class="icon-btn left-tool-btn teacher-only" title="2D Shapes & Lines (S)">◇</button>
-      <button type="button" data-tab-btn="frames" class="icon-btn left-tool-btn teacher-only" title="Frames & Grids (F)">⊞</button>
-      <button type="button" data-tab-btn="instruments" class="icon-btn left-tool-btn teacher-only" title="Geometry Instruments (I)">📐</button>
-      <!-- v4.10: 3D shapes — between Instruments and Text box -->
-      <button type="button" data-tab-btn="3d" class="icon-btn left-tool-btn teacher-only" title="3D Solids & Nets">🧊</button>
-      <button type="button" data-tab-btn="textbox" class="icon-btn left-tool-btn teacher-only" title="Text Box & Symbols (T)">T</button>
-      <button type="button" id="btnAddImage" class="icon-btn left-tool-btn teacher-only" title="Add Images">🖼</button>
-
-      <div class="toolbar-sep"></div>
-
-      <!-- v4.1: voice call lives in the left bar directly under Add images -->
-      <div id="voiceStackCol">
-        <button type="button" id="btnVoiceCall" class="icon-btn left-tool-btn icon-green" title="Voice call">📞</button>
-        <div id="voiceStack" class="flex flex-col gap-1.5" style="display:none">
-          <button type="button" id="btnVoiceLeave" class="icon-btn left-tool-btn icon-red" title="Leave voice call">📞</button>
-          <button type="button" id="btnVoiceMic" class="icon-btn left-tool-btn" title="Mic on">🎤</button>
-          <button type="button" id="btnVoiceSpeaker" class="icon-btn left-tool-btn" title="Speaker on">🔊</button>
-        </div>
-      </div>
-      <!-- v4.8: chat lives under the voice call; teacher PIN button under it. -->
-      <button type="button" id="btnChat" class="icon-btn left-tool-btn" style="position:relative" title="Class Messages">💬<span id="chatUnreadBadge" class="chat-unread-badge hidden">0</span></button>
-      <button type="button" id="btnTeacherMode" class="icon-btn left-tool-btn" title="Teacher mode — enter password">👨‍🏫</button>
-
-      <div style="flex:1"></div>
-
-      <button type="button" id="btnUndo" class="icon-btn left-tool-btn teacher-only" title="Undo (Ctrl/Cmd+Z)">↩</button>
-      <button type="button" id="btnRedo" class="icon-btn left-tool-btn teacher-only" title="Redo (Ctrl/Cmd+Y)">↪</button>
-      <button type="button" id="btnDeleteToolbar" class="icon-btn left-tool-btn teacher-only opacity-40 pointer-events-none" title="Delete selected (Del)">🗑</button>
-    </aside>
-
-    <div class="flex flex-col flex-1 overflow-hidden">
-      <div id="classTabBar" aria-label="Class tabs">
-        <span class="text-xs font-semibold text-slate-500 flex-shrink-0">Classes:</span>
-        <div id="classTabBarInner" class="flex items-center gap-1.5 flex-wrap"></div>
-      </div>
-
-      <!-- MAIN INFINITE BOARD VIEWPORT -->
-      <main class="relative flex-1 w-full h-full overflow-hidden bg-slate-100">
-        <canvas id="boardCanvas"></canvas>
-
-        <!-- v4.12: Minimalist Floating Zoom & Frame Jumper HUD Pill (Bottom-Right) -->
         <div id="floatingZoomHud" aria-label="Zoom and Frame Navigation">
           <button type="button" id="btnPrevFrame" class="hud-btn" title="Jump to previous frame ([)">‹</button>
           <span id="hudFrameIndicator" class="px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums" title="Current / Total Frames">F1</span>
@@ -849,100 +1142,8 @@ body[data-theme="dark"] #clearConfirmModal p, body[data-theme="dark"] #shortcuts
           <button type="button" id="btnZoomIn" class="hud-btn" title="Zoom in">+</button>
           <button type="button" id="btnZoomFit" class="hud-btn" title="Fit board to screen">⊡</button>
         </div>
-
-        <!-- v4.8: class chat — text + pictures over the same live room. -->
-        <section id="chatPanel" aria-label="Class messages">
-          <div class="chat-panel-inner flex flex-col h-full rounded-2xl shadow-xl border overflow-hidden" style="width:min(340px, 86vw)">
-            <div class="chat-panel-header flex items-center justify-between px-3.5 py-2.5">
-              <span class="text-sm font-bold">Class Messages</span>
-              <button type="button" id="btnChatClose" class="text-lg leading-none px-2 py-1 rounded hover:bg-slate-200/50 dark:hover:bg-slate-700/50" title="Close messages">✕</button>
-            </div>
-            <div id="chatList" class="flex-1 overflow-y-auto px-3 py-2.5 space-y-2"></div>
-            <div class="flex items-center gap-1.5 p-2 border-t border-slate-200/60 dark:border-slate-700/60">
-              <button type="button" id="btnChatAddImage" title="Send a picture">+</button>
-              <input id="chatInput" type="text" placeholder="Message the class…" autocomplete="off" maxlength="500">
-              <button type="button" id="btnChatSend" title="Send">➤</button>
-              <input id="chatImageInput" type="file" accept="image/*" multiple hidden>
-            </div>
-          </div>
-        </section>
-
-        <!-- v4.8: big-picture view — scroll to zoom, tap outside the picture to close. -->
-        <div id="imageLightbox" class="absolute inset-0 z-50 bg-slate-900/90 items-center justify-center">
-          <img id="lightboxImg" src="" alt="Shared picture">
-          <div class="absolute top-3 right-3 flex gap-2">
-            <button type="button" id="btnLightboxZoomOut" class="lightbox-btn" title="Zoom out">−</button>
-            <button type="button" id="btnLightboxZoomIn" class="lightbox-btn" title="Zoom in">+</button>
-            <button type="button" id="btnLightboxReset" class="lightbox-btn" title="Fit to screen">⟲</button>
-            <button type="button" id="btnLightboxClose" class="lightbox-btn" title="Close">✕</button>
-          </div>
-          <div class="absolute bottom-3 left-1/2 -translate-x-1/2 text-white/80 text-xs">Scroll to zoom · drag to move · tap outside the picture to close</div>
-        </div>
-
-        <!-- v4.17: teacher password — one password per room, set once by the teacher, every device must match it. -->
-        <div id="teacherPinModal" class="absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] items-center justify-center p-4">
-          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-5">
-            <h2 id="teacherPinTitle" class="text-sm font-bold text-slate-900">Teacher mode</h2>
-            <p id="teacherPinText" class="text-xs text-slate-500 mt-1">Enter the teacher password for this room to control the board.</p>
-            <input id="teacherPinInput" type="password" autocomplete="off" placeholder="Teacher password" class="mt-3">
-            <input id="teacherPinConfirm" type="password" autocomplete="off" placeholder="Repeat the password" class="mt-2 hidden">
-            <input id="teacherPinInput2" type="password" autocomplete="off" placeholder="Repeat the new password" class="mt-2 hidden">
-            <p id="teacherPinError" class="text-xs text-red-600 mt-2 hidden"></p>
-            <div class="flex gap-2 mt-4">
-              <button type="button" id="btnTeacherPinSubmit" class="flex-1 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold">Unlock</button>
-              <button type="button" id="btnTeacherPinCancel" class="px-3 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold">Cancel</button>
-            </div>
-            <button type="button" id="btnTeacherPinChange" class="hidden mt-3 text-xs text-blue-600 dark:text-blue-400 hover:underline">Change password</button>
-          </div>
-        </div>
-
-        <!-- In-Page Toast Notification -->
-        <div id="toastBanner" class="hidden opacity-0 transition-opacity duration-200 absolute top-4 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white px-4 py-2 rounded-full shadow-lg text-xs font-medium flex items-center gap-2 pointer-events-none border border-slate-700/60">
-          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-          <span id="toastText">Ready</span>
-        </div>
-
-        <!-- In-Page Clear Drawings Confirmation Modal -->
-        <div id="clearConfirmModal" class="hidden absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-sm w-full p-5">
-            <h2 class="text-sm font-bold text-slate-900">Clear all drawings on the board?</h2>
-            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
-              This removes freehand strokes, drawn compass circles, shapes, and lines for everyone in the room. Geometry instruments (protractor, ruler, compass), frames, and images stay on the board.
-            </p>
-            <div class="mt-4 flex items-center justify-end gap-2">
-              <button type="button" id="btnConfirmClearNo" class="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
-                Cancel
-              </button>
-              <button type="button" id="btnConfirmClearYes" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700">
-                Clear drawings
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- v4.12: Keyboard Shortcuts & Gestures Quick Reference Modal -->
-        <div id="shortcutsModal" class="hidden absolute inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-5 text-xs">
-            <div class="flex items-center justify-between mb-3">
-              <h2 class="text-sm font-bold text-slate-900">Shortcuts &amp; Classroom Controls</h2>
-              <button type="button" id="btnShortcutsClose" class="text-base leading-none px-2 py-0.5 rounded hover:bg-slate-200/50">✕</button>
-            </div>
-            <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-slate-600 dark:text-slate-300">
-              <div><strong class="text-slate-900 dark:text-white">V / P / S / F / I / T</strong> — Switch tools</div>
-              <div><strong class="text-slate-900 dark:text-white">L / E</strong> — Laser pointer / Eraser</div>
-              <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + Z / Y</strong> — Undo / Redo</div>
-              <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + D</strong> — Clone selected</div>
-              <div><strong class="text-slate-900 dark:text-white">Right-drag / Space</strong> — Pan board</div>
-              <div><strong class="text-slate-900 dark:text-white">Left-drag (Select)</strong> — Marquee box</div>
-              <div><strong class="text-slate-900 dark:text-white">Right-click Frame</strong> — Lock / Colour</div>
-              <div><strong class="text-slate-900 dark:text-white">Alt + Drag Frame</strong> — Bypass snap</div>
-              <div><strong class="text-slate-900 dark:text-white">[ / ]</strong> — Previous / Next frame</div>
-              <div><strong class="text-slate-900 dark:text-white">Del / Backspace</strong> — Delete item</div>
-            </div>
-          </div>
-        </div>
-      </main>
     </div>
+    <div hidden><button type="button" id="btnDeleteToolbar" class="act-btn teacher-only opacity-40 pointer-events-none" title="Delete selected (Del)"><span class="act-ico">🗑</span><span class="act-label">Delete</span></button></div>
   </div>
 
   <input type="file" id="imageFileInput" accept="image/*" multiple class="hidden" aria-hidden="true" />

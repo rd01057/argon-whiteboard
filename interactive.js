@@ -74,7 +74,7 @@
     lineDashed: false,
     framePreset: '16:9', // '9:16' | '16:9' | 'custom'
     frameBg: '#ffffff',
-    framePattern: 'grid', // v4.12: 'grid' | 'dots' | 'lined' | 'blank'
+    framePattern: 'dots', // v5.0: dotted surface is the default ('grid' | 'dots' | 'lined' | 'blank')
     frameTitle: 'Lesson Frame 1',
     frameCustomW: 600,
     frameCustomH: 450,
@@ -2196,7 +2196,7 @@
     ctx.strokeRect(fr.x, fr.y, fr.w, fr.h);
 
     // v4.12: Internal frame paper pattern ('grid' default, 'dots' isometric, 'lined', or 'blank')
-    const pat = fr.pattern || 'grid';
+    const pat = fr.pattern || 'dots'; // v5.0 default surface
     if (pat === 'grid') {
       ctx.beginPath();
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
@@ -5362,7 +5362,7 @@
       if (e.target && e.target.closest && (e.target.closest('#chatList') || e.target.closest('#imageLightbox') || e.target.closest('#s3dNetPicker'))) return;
       // v4.13: hovering the left toolbar scrolls the toolbar itself (it has
       // its own vertical scroll) instead of zooming the board.
-      if (e.target && e.target.closest && e.target.closest('#leftToolbar')) return;
+      if (e.target && e.target.closest && e.target.closest('#bottomDock, .argon-card:not(#contextSubBar)')) return; // v5.0 floating UI
       // v4.13: hovering the tool-options strip scrolls it sideways instead
       // of zooming the board.
       if (e.target && e.target.closest) {
@@ -7290,7 +7290,7 @@
       w: w,
       h: h,
       bg: uiState.frameBg || '#ffffff',
-      pattern: uiState.framePattern || 'grid',
+      pattern: uiState.framePattern || 'dots',
       title: titleVal,
       preset: label,
       locked: false
@@ -7355,7 +7355,7 @@
         w: r.w,
         h: r.h,
         bg: uiState.frameBg || '#ffffff',
-        pattern: uiState.framePattern || 'grid',
+        pattern: uiState.framePattern || 'dots',
         title: 'Frame ' + (board.frames.length + 1),
         preset: size.label,
         locked: false
@@ -7601,6 +7601,15 @@
         switchTab(btn.getAttribute('data-tab-btn'));
       });
     });
+
+    // v5.0: collapse/expand the floating sub-toolbar for full canvas.
+    const btnCollapseSubBar = document.getElementById('btnCollapseSubBar');
+    const contextSubBarEl = document.getElementById('contextSubBar');
+    if (btnCollapseSubBar && contextSubBarEl) {
+      btnCollapseSubBar.addEventListener('click', () => {
+        contextSubBarEl.classList.toggle('subbar-collapsed');
+      });
+    }
 
     // v4.10: 3D shape buttons — tap one to place that shape at the centre
     // of the current view (they insert immediately; there is no drag-to-draw).
