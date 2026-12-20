@@ -1,4 +1,9 @@
-# Geo Board — Geometry Whiteboard v5.5
+# Geo Board — Geometry Whiteboard v5.6
+
+## v5.6 — what is new (Rahul's list, 2026-12-20)
+1. **Compass rotation knob stays close** — the green swing knob now sits a fixed short distance just beyond the pencil tip, at any radius, instead of floating far below the compass. Dragging it sweeps the arc exactly as before.
+2. **Lasso selects instruments and 3D shapes only** — loop around the compass, ruler, protractor or a 3D shape to select them together; writing and drawing inside the loop are never selected. Drag a selected instrument/3D shape to move the group, Delete removes the group (instruments hide, as single delete does), 3D shapes in the group still clone. The Select marquee is unchanged and still selects everything.
+3. Nothing else changes: tools, shortcuts, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical.
 
 ## v5.5 — what is new (Rahul's list, 2026-12-20)
 1. **Ruler and protractor are much more transparent** — only the white/clear body is see-through, so the drawing underneath shows clearly. Digits, ticks, markings, metal trims and knobs stay fully opaque and sharp (markings turn light on the dark board so they stay readable over the transparent body).

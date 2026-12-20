@@ -1615,14 +1615,20 @@
     };
   }
 
+  // v5.6: swing knob sits a FIXED 30 board px beyond the pencil tip,
+  // along the needle->pencil line. Before, it sat 56 px beyond the
+  // pencil along the leg direction, so at classroom zooms it floated
+  // far below the compass, disconnected (Rahul's photo). Radial
+  // placement also means the pointer angle at grab equals the pencil
+  // angle, so the arc starts with no jump. Draw + hit test both use
+  // this one function, so they always agree.
   function getCompassDrawDot(comp) {
-    const hinge = getCompassHinge(comp);
-    const dx = comp.px - hinge.x;
-    const dy = comp.py - hinge.y;
+    const dx = comp.px - comp.nx;
+    const dy = comp.py - comp.ny;
     const len = Math.hypot(dx, dy) || 1;
     return {
-      x: comp.px + (dx / len) * 56,
-      y: comp.py + (dy / len) * 56
+      x: comp.px + (dx / len) * 30,
+      y: comp.py + (dy / len) * 30
     };
   }
 
@@ -3399,22 +3405,23 @@
     return pointInPolygon(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2, poly);
   }
   // @lasso-select-end
-  // Same object set as the marquee (frames, shapes, 3D shapes, images,
-  // texts, lines, strokes) — instruments are never selectable, same as
-  // the marquee. Order matches collectMarqueeSelection.
+  // v5.6: Rahul's rule — the lasso selects ONLY instruments
+  // (compass, ruler, protractor, when visible) and 3D shapes whose
+  // centre falls inside the loop. Writing, freehand drawing, lines,
+  // 2D shapes, text, images and frames are never lasso-selected
+  // (centre dots are strokes, so they are not selected either).
+  // The Select marquee is unchanged and still selects everything.
   function collectLassoSelection(poly) {
     const list = [];
     const tryAdd = (category, obj) => {
       if (!obj) return;
       if (lassoContainsCentre(getObjectBounds(category, obj), poly)) list.push({ category: category, id: obj.id });
     };
-    for (const fr of board.frames) tryAdd('frame', fr);
-    for (const sh of board.shapes) tryAdd('shape', sh);
-    for (const s3 of (board.shapes3d || [])) tryAdd('shape3d', s3); // v4.10
-    for (const im of board.images) tryAdd('image', im);
-    for (const tx of (board.texts || [])) tryAdd('text', tx);
-    for (const ln of board.lines) tryAdd('line', ln);
-    for (const st of board.strokes) tryAdd('stroke', st);
+    for (const key of ['compass', 'ruler', 'protractor']) {
+      const inst = board.instruments[key];
+      if (inst && inst.visible) tryAdd('instrument', inst);
+    }
+    for (const s3 of (board.shapes3d || [])) tryAdd('shape3d', s3);
     return list;
   }
   function drawLasso() {
@@ -3448,7 +3455,14 @@
     ctx.restore();
   }
   function setObjectFromOrig(category, obj, orig, dx, dy) {
-    if (category === 'frame' || category === 'shape' || category === 'shape3d' || category === 'image' || category === 'text') {
+    if (category === 'instrument') {
+      // v5.6: group move (lasso) — compass moves both tips, ruler /
+      // protractor move their origin; size/angles untouched.
+      if (obj.id === 'inst_compass') {
+        obj.nx = orig.nx + dx; obj.ny = orig.ny + dy;
+        obj.px = orig.px + dx; obj.py = orig.py + dy;
+      } else { obj.x = orig.x + dx; obj.y = orig.y + dy; }
+    } else if (category === 'frame' || category === 'shape' || category === 'shape3d' || category === 'image' || category === 'text') {
       obj.x = orig.x + dx; obj.y = orig.y + dy;
     } else if (category === 'line') {
       obj.x1 = orig.x1 + dx; obj.y1 = orig.y1 + dy; obj.x2 = orig.x2 + dx; obj.y2 = orig.y2 + dy;
@@ -3461,7 +3475,10 @@
     }
   }
   function addObjectDelta(category, obj, dx, dy) {
-    if (category === 'frame' || category === 'shape' || category === 'shape3d' || category === 'image' || category === 'text') {
+    if (category === 'instrument') {
+      if (obj.id === 'inst_compass') { obj.nx += dx; obj.ny += dy; obj.px += dx; obj.py += dy; }
+      else { obj.x += dx; obj.y += dy; }
+    } else if (category === 'frame' || category === 'shape' || category === 'shape3d' || category === 'image' || category === 'text') {
       obj.x += dx; obj.y += dy;
     } else if (category === 'line') {
       obj.x1 += dx; obj.y1 += dy; obj.x2 += dx; obj.y2 += dy;
@@ -4159,8 +4176,36 @@
 
     // 2. Always check instrument interactive handles & bodies first if in Select or Instruments mode
     const instHit = hitTestInstruments(wx, wy);
+    // v5.6: dragging the body of an instrument that is part of a lasso
+    // multi-selection moves the WHOLE group (instruments + 3D shapes).
+    // Handle drags (pencil, swing knob, hinge rotate, ray, resize...)
+    // keep their single-instrument meaning and clear the group below.
+    if (instHit && multiActive && multiSelection.length &&
+        (instHit.type === 'compass_hinge' || instHit.type === 'compass_needle' ||
+         instHit.type === 'ruler_body' || instHit.type === 'protractor_body') &&
+        multiSelection.some((s) => s.category === 'instrument' && s.id === instHit.inst.id)) {
+      const items = [];
+      for (const s of multiSelection) {
+        const o = findObject(s.category, s.id);
+        if (o) items.push({ category: s.category, obj: o, orig: JSON.parse(JSON.stringify(o)) });
+      }
+      if (items.length) {
+        pushHistory();
+        interaction = {
+          type: 'move_multi',
+          items: items,
+          primaryCategory: 'instrument',
+          primaryId: instHit.inst.id,
+          startWx: wx,
+          startWy: wy
+        };
+        updateReadouts();
+        requestRender();
+        return;
+      }
+    }
     if (instHit) {
-      multiActive = false; multiSelection = []; // v4.4: instruments are never part of a multi-selection
+      multiActive = false; multiSelection = []; // handle drags act on one instrument only
       if (instHit.type === 'compass_pencil') {
         selectedObject = { category: 'instrument', id: 'inst_compass' };
         const comp0 = board.instruments.compass;
@@ -4315,6 +4360,35 @@
         updateReadouts();
         requestRender();
         return;
+      }
+    }
+
+    // v5.6: dragging a 3D shape that is part of a lasso multi-selection
+    // moves the whole group, from any tab (the lasso lives in the Pen
+    // tab, so this must work before switching to Select). Guarded to
+    // groups of 2+ so single-shape rotate-on-drag is unchanged.
+    if (multiActive && multiSelection.length > 1) {
+      const s3Hit = hitShape3dFaceAt(wx, wy);
+      if (s3Hit && multiSelection.some((s) => s.category === 'shape3d' && s.id === s3Hit.obj.id)) {
+        const items = [];
+        for (const s of multiSelection) {
+          const o = findObject(s.category, s.id);
+          if (o) items.push({ category: s.category, obj: o, orig: JSON.parse(JSON.stringify(o)) });
+        }
+        if (items.length) {
+          pushHistory();
+          interaction = {
+            type: 'move_multi',
+            items: items,
+            primaryCategory: 'shape3d',
+            primaryId: s3Hit.obj.id,
+            startWx: wx,
+            startWy: wy
+          };
+          updateReadouts();
+          requestRender();
+          return;
+        }
       }
     }
 
@@ -4723,7 +4797,7 @@
           }
         } else { frameSnapGuide = []; }
       }
-      for (const it of interaction.items) window.BoardSync.send(it.category + '_update', updatePayloadFor(it.category, it.obj), 40);
+      for (const it of interaction.items) sendObjectUpdate(it.category, it.obj, 40); // v5.6: instruments sync as instrument_update
       requestRender();
       return;
     }
@@ -5192,7 +5266,8 @@
     }
 
     // v4.25: lasso released — close the loop (last point back to the first)
-    // and select everything whose centre falls inside it. A plain click
+    // and select the instruments / 3D shapes whose centre falls inside
+    // it (v5.6 rule; writing is never selected). A plain click
     // (loop smaller than 10 px both ways) clears the selection, as the
     // marquee does. The selection state is the marquee's multiActive /
     // multiSelection, so move/delete/duplicate work unchanged.
@@ -5214,6 +5289,7 @@
           showToast('Selected ' + list.length + ' items');
         } else {
           selectedObject = null; multiActive = false; multiSelection = [];
+          showToast('Lasso selects instruments and 3D shapes only');
         }
       }
       updateReadouts();
@@ -5272,7 +5348,7 @@
       scheduleLaserDecay();
       return;
     } else if (act.type === 'move_multi') {
-      for (const it of act.items) window.BoardSync.send(it.category + '_update', updatePayloadFor(it.category, it.obj));
+      for (const it of act.items) sendObjectUpdate(it.category, it.obj); // v5.6: instruments sync as instrument_update
     } else if (act.type === 'rotate_shape3d') {
       window.BoardSync.send('shape3d_update', act.obj);
     } else if (act.type === 'move_object' || act.type === 'transform_object') {
@@ -7338,7 +7414,16 @@
       const deletable = items.filter((i) => !(i.category === 'frame' && i.obj.locked));
       if (!deletable.length) { showToast('Frame is locked'); return; }
       pushHistory();
+      let hidInstrument = false;
       for (const it of deletable) {
+        if (it.category === 'instrument') {
+          // v5.6: deleting a lasso-selected instrument hides it (same
+          // as single delete) and syncs instrument_update.
+          it.obj.visible = false;
+          hidInstrument = true;
+          sendObjectUpdate('instrument', it.obj);
+          continue;
+        }
         if (it.category === 'frame') board.frames = board.frames.filter((f) => f.id !== it.obj.id);
         else if (it.category === 'shape') board.shapes = board.shapes.filter((s) => s.id !== it.obj.id);
         else if (it.category === 'shape3d') board.shapes3d = (board.shapes3d || []).filter((s) => s.id !== it.obj.id); // v4.10
@@ -7352,6 +7437,7 @@
       scheduleCloudSave(); // v4.12 FIX: persist multi-delete to cloud & IndexedDB
       updateReadouts();
       requestRender();
+      if (hidInstrument) renderBoard(); // v4.24 ruler-ghost guard, as single delete
       showToast(locked.length ? ('Removed ' + deletable.length + ' items; locked frames kept') : ('Removed ' + deletable.length + ' items'));
       return;
     }
@@ -8653,6 +8739,12 @@
       ? multiSelection.slice()
       : (selectedObject ? [selectedObject] : []);
     if (!targets.length) { showToast('Select an item first to clone it'); return; }
+    // v5.6: instruments are singletons — a lasso selection of only
+    // instruments has nothing cloneable (3D shapes in it still clone).
+    if (targets.every((t) => t.category === 'instrument')) {
+      showToast('Instruments cannot be cloned');
+      return;
+    }
     if (targets.length === 1 && targets[0].category === 'shape3d') {
       const s3 = findObject('shape3d', targets[0].id);
       if (s3) cloneShape3d(s3);
@@ -8973,6 +9065,19 @@
   function updatePayloadFor(category, obj) {
     if (category === 'image') return imageMetaFor(obj);
     return obj;
+  }
+
+  // v5.6: one update sender for group moves — instruments keep their
+  // existing instrument_update {key, state} message (compass colour
+  // stays local), everything else keeps category_update. No new
+  // sync message types.
+  function sendObjectUpdate(category, obj, throttleMs) {
+    if (category === 'instrument') {
+      const key = obj.id === 'inst_protractor' ? 'protractor' : (obj.id === 'inst_ruler' ? 'ruler' : 'compass');
+      window.BoardSync.send('instrument_update', { key: key, state: key === 'compass' ? compassStateForSync(obj) : obj }, throttleMs);
+    } else {
+      window.BoardSync.send(category + '_update', updatePayloadFor(category, obj), throttleMs);
+    }
   }
 
   function splitDataUrlForTransfer(src) {
