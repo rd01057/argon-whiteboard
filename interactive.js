@@ -5231,128 +5231,46 @@
       if (wasRightClick && isTeacher()) openFrameMenu(e.clientX, e.clientY); // v4.8: students get no frame menu
     });
 
-    // v4.9: wheel = zoom only (see handleBoardWheel below); trackpad
-    // two-finger drag still pans. v4.8 guessed mouse-vs-trackpad from a
-    // single event at the start of each burst, so a smooth-scroll mouse
-    // that sends the SAME tiny fractional delta on every detent (Rahul's
-    // mouse: exactly ±4.000244140625 per tick) was read as a trackpad drag
-    // and panned the board instead of zooming; fast flicks sometimes
-    // zoomed because a few events were big enough. The board now reads
-    // the SHAPE of the burst instead of one event: repeated identical
-    // deltas = mouse-wheel detents -> zoom; a stream of varying small
-    // deltas = trackpad drag -> pan; a lone tick with no follow-up = a
-    // mouse notch -> zoom. The clear rules from v4.8 (Ctrl+wheel pinch,
-    // line mode, |deltaY| >= 40, integer steps >= 10) still decide at
-    // once, and a clear horizontal component (|deltaX| > 3) is a
-    // trackpad drag -> pan. The page scroll is blocked immediately on
-    // every wheel event, before any decision is made.
-    let wheelGesture = { kind: null, time: 0 };
-    let wheelPending = []; // ambiguous ticks waiting for the next tick to decide them
-    let wheelPendingTimer = null; // lone tick -> mouse notch -> zoom after 50 ms
-    let wheelRepeat = 0; // consecutive ticks with (nearly) the same deltaY
-    function wheelClearKind(e) { // 'zoom' | 'pan' | null (null = ambiguous, needs a second tick)
-      const ay = Math.abs(e.deltaY);
-      if (e.ctrlKey) return 'zoom'; // trackpad pinch arrives as Ctrl+wheel
-      if (e.deltaMode === 1) return 'zoom'; // line-mode steps = a real mouse wheel
-      if (ay >= 40) return 'zoom';
-      if (ay > 0 && Number.isInteger(e.deltaY) && ay >= 10) return 'zoom'; // smooth mouse wheel, small integer steps
-      if (Math.abs(e.deltaX) > 3) return 'pan'; // real horizontal motion = trackpad drag
-      return null;
-    }
-    function snapshotWheelEvent(e) {
-      return {
-        clientX: e.clientX,
-        clientY: e.clientY,
-        deltaX: e.deltaX,
-        deltaY: e.deltaY,
-        deltaMode: e.deltaMode,
-        ctrlKey: e.ctrlKey
-      };
-    }
-    function wheelApply(kind, e) {
-      // Zoom toward the cursor; clamp the anchor inside the canvas so a
-      // wheel over the header/toolbar still zooms sensibly.
-      const rect = getFastCanvasRect();
-      const sx = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
-      const sy = Math.max(0, Math.min(e.clientY - rect.top, rect.height));
-      if (kind === 'zoom') {
-        const factor = e.ctrlKey ? Math.exp(-e.deltaY * 0.01) : (e.deltaY < 0 ? 1.12 : 1 / 1.12);
-        zoomAtScreenPoint(factor, sx, sy);
-      } else {
-        viewport.panX -= e.deltaX;
-        viewport.panY -= e.deltaY;
-        updateFrameHudIndicator();
-        requestRender();
-      }
-    }
-    function wheelFlushPending(kind) {
-      const pending = wheelPending; wheelPending = [];
-      wheelRepeat = 0;
-      if (wheelPendingTimer) { clearTimeout(wheelPendingTimer); wheelPendingTimer = null; }
-      wheelGesture = { kind: kind, time: performance.now() };
-      // v4.29: a drag began mid-burst — the pending ticks were gathered
-      // before the drag, so never let them zoom while dragging (item 18).
-      if (isWheelDragPan()) return;
-      for (const ev of pending) wheelApply(kind, ev);
-    }
+    // v5.3: plain wheel / two-finger scroll ALWAYS pans; only
+    // Ctrl+wheel (trackpad pinch, which macOS sends as Ctrl+wheel)
+    // zooms. The v4.9 burst classifier guessed mouse-vs-trackpad from
+    // delta shape and misread plain two-finger scrolls as zoom bursts
+    // (|deltaY| >= 40, integer steps >= 10, repeated similar ticks, or
+    // a lone tick after 50 ms all zoomed) — Rahul's scroll-up-zooms-in
+    // glitch. No guessing now: no Ctrl, no zoom.
     // v4.29: drag types whose left-button drag the wheel should SCROLL
     // for (wishlist item 18) — select, move, draw and erase drags. NOT
-    // in this set: 'pan' itself (right-drag / space / middle-button —
-    // the wheel keeps its normal zoom job there), instrument
-    // adjustments (compass_pencil/needle/hinge/rotate, ruler_*,
-    // protractor_*), spotlight and crop. Ctrl+wheel (trackpad pinch)
-    // always zooms, even mid-drag — see handleBoardWheel.
+    // in this set: 'pan' itself (right-drag / space / middle-button),
+    // instrument adjustments (compass_pencil/needle/hinge/rotate,
+    // ruler_*, protractor_*), spotlight and crop. Ctrl+wheel (pinch)
+    // always zooms, even mid-drag.
     const WHEEL_DRAG_PAN_TYPES = new Set(['marquee', 'move_multi', 'move_object', 'transform_object', 'draw_stroke', 'draw_line', 'draw_shape', 'ruler_line', 'compass_draw', 'rubber', 'erase', 'lasso']);
     function isWheelDragPan() {
       return !!interaction && !interaction.rightButton && WHEEL_DRAG_PAN_TYPES.has(interaction.type);
     }
     function handleBoardWheel(e) {
-      e.preventDefault(); // v4.9: block the page scroll first, on every tick
-      const snap = snapshotWheelEvent(e);
-      // v4.29: while a left-button drag is in progress, the wheel SCROLLS
-      // the view instead of zooming (item 18) — the teacher drags a
-      // selection down and wheels to reach the frames below. This check
-      // runs BEFORE the gesture fast-path below, or a zoom burst already
-      // in flight would keep zooming mid-drag. The dragged things stay
-      // glued to the cursor: move_* compute from the pointer's CURRENT
-      // world position, which moves with the pan — but a wheel event
-      // fires no mousemove, so re-run the drag at the last pointer
-      // position so the selection follows at once.
-      if (!snap.ctrlKey && isWheelDragPan()) {
-        wheelPending = []; wheelRepeat = 0;
-        if (wheelPendingTimer) { clearTimeout(wheelPendingTimer); wheelPendingTimer = null; }
-        wheelGesture = { kind: null, time: 0 };
-        viewport.panX -= snap.deltaX;
-        viewport.panY -= snap.deltaY;
-        updateFrameHudIndicator();
-        requestRender();
-        if (lastPointerSx !== null && lastPointerSy !== null) movePointerInteraction(lastPointerSx, lastPointerSy);
+      e.preventDefault(); // block the page scroll first, on every tick
+      if (e.ctrlKey) {
+        // Pinch zoom toward the cursor; clamp the anchor inside the
+        // canvas so a wheel over the header/toolbar zooms sensibly.
+        const rect = getFastCanvasRect();
+        const sx = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
+        const sy = Math.max(0, Math.min(e.clientY - rect.top, rect.height));
+        zoomAtScreenPoint(Math.exp(-e.deltaY * 0.01), sx, sy);
         return;
       }
-      const now = performance.now();
-      if (wheelGesture.kind && now - wheelGesture.time < 200) {
-        wheelGesture.time = now;
-        wheelApply(wheelGesture.kind, snap);
-        return;
+      // Plain two-finger scroll / wheel: pan, never zoom.
+      viewport.panX -= e.deltaX;
+      viewport.panY -= e.deltaY;
+      updateFrameHudIndicator();
+      requestRender();
+      // v4.29: while a left-button drag is in progress, scrolling moves
+      // the view under the drag; re-run the drag at the last pointer
+      // position so the dragged things stay glued to the cursor (a
+      // wheel event fires no mousemove).
+      if (isWheelDragPan() && lastPointerSx !== null && lastPointerSy !== null) {
+        movePointerInteraction(lastPointerSx, lastPointerSy);
       }
-      const clear = wheelClearKind(snap);
-      if (clear) { wheelFlushPending(clear); wheelApply(clear, snap); return; }
-      // Ambiguous: a small fractional tick with no horizontal component.
-      const last = wheelPending[wheelPending.length - 1];
-      if (last && Math.abs(snap.deltaY - last.deltaY) <= 0.25) {
-        wheelRepeat++;
-        if (wheelRepeat >= 3) { wheelFlushPending('zoom'); wheelApply('zoom', snap); return; }
-        wheelPending.push(snap);
-      } else if (last && wheelPending.length >= 2 && Math.abs(snap.deltaY) < 15 &&
-                 wheelPending.every((ev) => Math.abs(ev.deltaY) < 15)) {
-        // Three varying small ticks in a row = a trackpad drag -> pan.
-        wheelFlushPending('pan'); wheelApply('pan', snap); return;
-      } else {
-        wheelRepeat = 1;
-        wheelPending.push(snap);
-      }
-      if (wheelPendingTimer) clearTimeout(wheelPendingTimer);
-      wheelPendingTimer = setTimeout(() => wheelFlushPending('zoom'), 50);
     }
     document.addEventListener('wheel', (e) => {
       // The chat list, the big-picture view and the 3D net picker keep their
@@ -5368,7 +5286,7 @@
       if (e.target && e.target.closest) {
         const sub = e.target.closest('#contextSubBar');
         if (sub) {
-          sub.scrollLeft += e.deltaY;
+          sub.scrollTop += e.deltaY; // v5.3: vertical sub-options column
           e.preventDefault();
           return;
         }
@@ -7627,6 +7545,18 @@
       boardCanvasEl.addEventListener('mousedown', () => setSubBarOpen(false));
       boardCanvasEl.addEventListener('touchstart', () => setSubBarOpen(false), { passive: true });
     }
+
+    // v5.3: clicking/tapping anywhere outside the sub-toolbar and
+    // outside the dock tabs closes the sub-options. Clicks inside the
+    // sub-toolbar keep it open; a different dock tab switches panel
+    // (its own click handler); other buttons still fire normally —
+    // this only hides the tray, it never blocks the click.
+    document.addEventListener('pointerdown', (e) => {
+      if (!isSubBarOpen()) return;
+      const t = e.target;
+      if (t && t.closest && (t.closest('#contextSubBar') || t.closest('[data-tab-btn]'))) return;
+      setSubBarOpen(false);
+    });
 
     // v5.1: room card (code / Copy Link / Save / cloud / lock) is hidden by
     // default; tapping the Geo Board brand row shows/hides it (v5.2: the

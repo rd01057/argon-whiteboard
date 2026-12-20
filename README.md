@@ -1,4 +1,12 @@
-# Geo Board — Geometry Whiteboard v5.2
+# Geo Board — Geometry Whiteboard v5.3
+
+## v5.3 — what is new (Rahul's list, 2026-12-20, layout/UI + scroll fix)
+1. **The left tool strip is shorter** — all 7 tabs (Select to Text Box) fit on screen with no scrolling on a normal laptop window.
+2. **Class tabs sit at the top centre** (Class 6, Class 8, + New tab) in their own pill. Adding more classes keeps the row centred; it scrolls inside itself instead of overlapping the side trays.
+3. **Sub-options open as a vertical column** beside the left strip (Pen, Highlighter, Laser, colours, sliders stacked), instead of a wide bar across the top.
+4. **Clicking anywhere else closes the sub-options** — tap the board or any other button and the tray disappears; clicking an option inside keeps it open.
+5. **Two-finger scroll fixed:** plain two-finger scroll / mouse wheel now always pans the board and never zooms. Pinch (Ctrl+wheel) zooms, as before. (Before, a fast or steady two-finger scroll could be misread as a zoom burst.)
+6. Nothing else changes: tools, shortcuts, instruments, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical.
 
 ## v5.2 — what is new (Rahul's list, 2026-12-20, layout/UI only)
 1. **Renamed: Argon is now Geo Board** — brand name and page title. The web address (rd01057.github.io/argon-whiteboard), room codes, sync, cloud save and teacher password are unchanged; students' links keep working.
