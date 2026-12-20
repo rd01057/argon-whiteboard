@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Argon v5.0 -->
+<!-- Argon v5.1 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -645,11 +645,54 @@ body.student-mode #bottomRightCard { width: auto; }
   body.student-mode #bottomRightCard { left: auto; }
 }
 
+/* ===== Argon v5.1 — Rahul's UI fixes (2026-12-20) =====
+   Bottom dock unchanged. Bottom-right card becomes a thin vertical
+   strip on the right edge (readouts/frame/zoom removed from view).
+   Sub-toolbar hidden until a dock tab is tapped. Room card hidden
+   until the Argon brand is tapped. Top-right overlap fixed. */
+
+/* Top-right: Live pill + icons on one row, room card below, no overlap */
+#topRightWrap { flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100vw - 28px); }
+#topRightRow { display: flex; gap: 10px; align-items: flex-start; justify-content: flex-end; flex-wrap: wrap; }
+#livePillCard { padding: 7px; display: flex; }
+#btnToggleSyncBar { white-space: nowrap; }
+#syncStatusBadge, #peerCountBadge { white-space: nowrap; }
+#topRightIcons { flex-shrink: 0; }
+#topRightCard.room-hidden { display: none; }
+.brand-row { cursor: pointer; }
+#syncBarDrawer { top: 86px; }
+
+/* Sub-toolbar hidden by default; dock tap opens it */
+#contextSubBar.subbar-hidden { display: none; }
+#bottomBar { max-width: calc(100vw - 122px); }
+
+/* Right vertical strip (was the bottom-right card) */
+#bottomRightCard {
+  right: 14px; bottom: auto; top: 50%; transform: translateY(-50%);
+  width: 66px; padding: 8px 6px; gap: 0;
+}
+#bottomRightCard .actions-grid { grid-template-columns: 1fr; gap: 2px; }
+#bottomRightCard .act-btn { padding: 5px 2px 3px; }
+#bottomRightCard .act-label { font-size: 9.5px; }
+body.student-mode #bottomRightCard { display: none; }
+
+@media (max-width: 1100px) {
+  #bottomBar { max-width: calc(100vw - 122px); right: auto; bottom: 14px; }
+}
+@media (max-width: 720px) {
+  #topRightWrap { max-width: calc(100vw - 16px); }
+  #syncBarDrawer { top: 80px; }
+  #bottomBar { left: 8px; right: 72px; bottom: 10px; }
+  #bottomRightCard { right: 8px; width: 54px; padding: 6px 4px; }
+  #bottomRightCard .act-ico { font-size: 15px; }
+  #bottomRightCard .act-label { display: block; font-size: 8.5px; }
+}
+
   </style>
 </head>
 
 <body class="h-screen w-screen overflow-hidden select-none">
-  <!-- Argon v5.0 "Premium Dock": floating glass cards + bottom dock.
+  <!-- Argon v5.1: right vertical strip, hidden sub-toolbar + room card (v5.0 "Premium Dock" base).
        Layout/styling only — every control keeps its v4.30 id, classes and
        handlers; interactive.js/sync.js logic is unchanged. -->
   <div id="boardShell">
@@ -755,7 +798,7 @@ body.student-mode #bottomRightCard { width: auto; }
 
     <!-- Top-left card: brand + class tabs -->
     <div id="topLeftCard" class="argon-card" aria-label="Argon and class tabs">
-      <div class="brand-row">
+      <div class="brand-row" title="Tap to show / hide the room card (code, Copy Link, Save)">
         <div class="brand-logo">
           △
         </div>
@@ -776,12 +819,29 @@ body.student-mode #bottomRightCard { width: auto; }
 
     <!-- Top-right: live/room card + icon card -->
     <div id="topRightWrap">
-      <div id="topRightCard" class="argon-card" aria-label="Room sync">
+      <div id="topRightRow">
+      <div id="livePillCard" class="argon-card" aria-label="Live sync status">
         <button type="button" id="btnToggleSyncBar" class="subtool-btn bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100" title="Toggle Supabase Realtime Room Sync Drawer">
           <span id="syncStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
           <span id="syncStatusBadge" class="text-xs font-semibold">Room Sync</span>
           <span id="peerCountBadge" class="text-[11px] bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-blue-200 dark:border-slate-600 text-slate-600 dark:text-slate-300">1 device</span>
         </button>
+      </div>
+      <div id="topRightIcons" class="argon-card" aria-label="Board actions">
+        <button type="button" id="btnAddImage" class="top-icon-btn teacher-only" title="Add Images">🖼</button>
+        <button type="button" id="btnExportPdf" class="top-icon-btn teacher-only" title="Export Frames to PDF">📥</button>
+        <button type="button" id="btnChat" class="top-icon-btn" style="position:relative" title="Class Messages">💬<span id="chatUnreadBadge" class="chat-unread-badge hidden">0</span></button>
+      <div id="voiceStackCol">
+        <button type="button" id="btnVoiceCall" class="top-icon-btn icon-green" title="Voice call">📞</button>
+        <div id="voiceStack" class="flex gap-1.5" style="display:none">
+          <button type="button" id="btnVoiceLeave" class="top-icon-btn icon-red" title="Leave voice call">📞</button>
+          <button type="button" id="btnVoiceMic" class="top-icon-btn" title="Mic on">🎤</button>
+          <button type="button" id="btnVoiceSpeaker" class="top-icon-btn" title="Speaker on">🔊</button>
+        </div>
+      </div>
+      </div>
+      </div>
+      <div id="topRightCard" class="argon-card room-hidden" aria-label="Room sync">
         <div class="sync-code-row">
           <span class="sync-code-label">Code:</span>
         <input
@@ -798,19 +858,6 @@ body.student-mode #bottomRightCard { width: auto; }
           <button type="button" id="btnSaveCloudNow" class="sync-row-btn teacher-only" title="Save the current board to cloud now">☁ Save</button>
         </div>
       <div id="cloudStatusLine" class="w-full text-[11px] text-slate-400">Cloud: never saved yet</div>
-      </div>
-      <div id="topRightIcons" class="argon-card" aria-label="Board actions">
-        <button type="button" id="btnAddImage" class="top-icon-btn teacher-only" title="Add Images">🖼</button>
-        <button type="button" id="btnExportPdf" class="top-icon-btn teacher-only" title="Export Frames to PDF">📥</button>
-        <button type="button" id="btnChat" class="top-icon-btn" style="position:relative" title="Class Messages">💬<span id="chatUnreadBadge" class="chat-unread-badge hidden">0</span></button>
-      <div id="voiceStackCol">
-        <button type="button" id="btnVoiceCall" class="top-icon-btn icon-green" title="Voice call">📞</button>
-        <div id="voiceStack" class="flex gap-1.5" style="display:none">
-          <button type="button" id="btnVoiceLeave" class="top-icon-btn icon-red" title="Leave voice call">📞</button>
-          <button type="button" id="btnVoiceMic" class="top-icon-btn" title="Mic on">🎤</button>
-          <button type="button" id="btnVoiceSpeaker" class="top-icon-btn" title="Speaker on">🔊</button>
-        </div>
-      </div>
       </div>
     </div>
 
@@ -850,14 +897,12 @@ body.student-mode #bottomRightCard { width: auto; }
         <button type="button" data-tab-btn="3d" class="dock-btn dock-3d teacher-only " title="3D Solids &amp; Nets"><span class="dock-ico">🧊</span><span class="dock-label">3D Solids</span></button>
         <button type="button" data-tab-btn="textbox" class="dock-btn dock-textbox teacher-only " title="Text Box &amp; Symbols (T)"><span class="dock-ico">T</span><span class="dock-label">Text Box</span></button>
       </nav>
-      <div id="contextSubBar" class="argon-card">
+      <div id="contextSubBar" class="argon-card subbar-hidden">
         <button type="button" id="btnCollapseSubBar" title="Hide / show the tool options">▾</button>
 
 
       <!-- SELECT TAB PANEL -->
       <div data-tab-panel="select" class="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400 flex-wrap">
-        <span class="font-semibold text-slate-800 dark:text-slate-200">Select:</span>
-        <span class="select-hint">Left-drag empty board to marquee select · Right-drag or Space+drag to pan · Click a selected 3D shape and drag to spin/tilt 360°.</span>
         <button type="button" id="btnDuplicateSelected" class="subtool-btn teacher-only hidden ml-1" title="Duplicate selected item(s) (Ctrl/Cmd+D)">
           <span>⧉</span><span>Clone selected</span>
         </button>
@@ -1109,13 +1154,9 @@ body.student-mode #bottomRightCard { width: auto; }
       </div>
     </div>
 
-    <!-- Bottom-right card: readouts, actions, undo/redo, frame + zoom -->
+    <!-- Right vertical strip (v5.1): Pan/Focus/Curtain/Delete/Clear/New/Undo/Redo/Keys/Theme.
+         Readouts + frame/zoom controls removed from view (kept hidden in DOM below). -->
     <div id="bottomRightCard" class="argon-card" aria-label="Board controls">
-      <div class="readouts-row">
-        <span id="readoutProtractor" class="readout-pill" title="Live Protractor Angle">∠ 55.0°</span>
-        <span id="readoutCompass" class="readout-pill" title="Live Compass Radius">r = 5.00 cm</span>
-        <span id="readoutLine" class="readout-pill hidden md:inline-flex" title="Measured / Selected Line Length">L = 0.00 cm</span>
-      </div>
       <div class="actions-grid">
         <button type="button" id="btnPanMode" class="act-btn subtool-btn" title="Toggle 1-Finger / Mouse Drag Board Panning (Spacebar)"><span class="act-ico">✋</span><span class="act-label">Pan</span></button>
         <button type="button" id="btnBringStudents" class="act-btn subtool-btn teacher-only text-indigo-600 border-indigo-200 hover:bg-indigo-50" title="Sync all connected students' viewports to your current frame/view"><span class="act-ico">📡</span><span class="act-label">Focus</span></button>
@@ -1126,22 +1167,25 @@ body.student-mode #bottomRightCard { width: auto; }
         <button type="button" id="btnUndo" class="act-btn teacher-only" title="Undo (Ctrl/Cmd+Z)"><span class="act-ico">↩</span><span class="act-label">Undo</span></button>
         <button type="button" id="btnRedo" class="act-btn teacher-only" title="Redo (Ctrl/Cmd+Y)"><span class="act-ico">↪</span><span class="act-label">Redo</span></button>
         <button type="button" id="btnShortcutsHelp" class="act-btn subtool-btn" title="Keyboard shortcuts & gestures (?)"><span class="act-ico">⌨</span><span class="act-label">Keys</span></button>
-        <button type="button" id="btnThemeToggle" class="act-btn subtool-btn" title="Switch to light theme">
-          <span>☀</span>
-        </button>
+        <button type="button" id="btnThemeToggle" class="act-btn subtool-btn" title="Switch to light theme"><span class="act-ico">☀</span><span class="act-label">Theme</span></button>
       </div>
-        <div id="floatingZoomHud" aria-label="Zoom and Frame Navigation">
-          <button type="button" id="btnPrevFrame" class="hud-btn" title="Jump to previous frame ([)">‹</button>
-          <span id="hudFrameIndicator" class="px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums" title="Current / Total Frames">F1</span>
-          <button type="button" id="btnNextFrame" class="hud-btn" title="Jump to next frame (])">›</button>
-          <div class="hud-sep"></div>
-          <button type="button" id="btnZoomOut" class="hud-btn" title="Zoom out">−</button>
-          <button type="button" id="btnZoomReset" class="hud-btn" title="Reset zoom to 100%">
-            <span id="zoomPercentDisplay">100%</span>
-          </button>
-          <button type="button" id="btnZoomIn" class="hud-btn" title="Zoom in">+</button>
-          <button type="button" id="btnZoomFit" class="hud-btn" title="Fit board to screen">⊡</button>
-        </div>
+    </div>
+    <!-- v5.1: readouts / frame nav / zoom controls removed from the UI at
+         Rahul's request; kept hidden in the DOM so existing JS wiring and
+         keyboard/wheel zoom + [ ] frame jumps keep working untouched. -->
+    <div hidden aria-hidden="true">
+      <span id="readoutProtractor">∠ 55.0°</span>
+      <span id="readoutCompass">r = 5.00 cm</span>
+      <span id="readoutLine">L = 0.00 cm</span>
+      <div id="floatingZoomHud">
+        <button type="button" id="btnPrevFrame" title="Jump to previous frame ([)">‹</button>
+        <span id="hudFrameIndicator">F1</span>
+        <button type="button" id="btnNextFrame" title="Jump to next frame (])">›</button>
+        <button type="button" id="btnZoomOut" title="Zoom out">−</button>
+        <button type="button" id="btnZoomReset" title="Reset zoom to 100%"><span id="zoomPercentDisplay">100%</span></button>
+        <button type="button" id="btnZoomIn" title="Zoom in">+</button>
+        <button type="button" id="btnZoomFit" title="Fit board to screen">⊡</button>
+      </div>
     </div>
     <div hidden><button type="button" id="btnDeleteToolbar" class="act-btn teacher-only opacity-40 pointer-events-none" title="Delete selected (Del)"><span class="act-ico">🗑</span><span class="act-label">Delete</span></button></div>
   </div>

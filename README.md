@@ -1,4 +1,10 @@
-# Geometry Whiteboard — Argon v5.0
+# Geometry Whiteboard — Argon v5.1
+
+## v5.1 — what is new (Rahul's UI fixes on v5.0, layout/UI only)
+1. **The bottom-right card is now a thin vertical strip on the right edge** — Pan, Focus, Curtain, Delete, Clear, New, Undo, Redo, Keys and Theme, icons with small labels. The angle/radius/length readouts, the F1/11 frame navigation and the zoom percentage +/− are removed from the UI (zoom still works with wheel/pinch, frame jump still works with the [ and ] keys).
+2. **The middle-bottom tool tray no longer sits there permanently.** It is hidden when the board opens; tapping a bottom-dock tab opens that tab's tools (Pen colours/slider, Shapes, Frames, Instruments, 3D, Text — all unchanged), and tapping the same tab again, the ▾ button, or the canvas to start drawing closes it. The Select help text is gone; Clone/Crop remain.
+3. **The room card (code, Copy Link, Save, cloud status, lock) is hidden by default** and appears only when you tap the "Argon" name/logo at the top-left; tap again to hide. The Live pill and device count stay visible, and the top-right Live pill no longer overlaps the image/PDF/chat/voice icons.
+4. The bottom-left dock is exactly as in v5.0. Nothing else changes: tools, shortcuts, instruments, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical. Students no longer see the right strip at all.
 
 ## v5.0 — what is new ("Premium Dock" redesign, built on v4.30, layout + styling only)
 1. **The top bar and left icon rail are gone — the canvas is now ~95% of the screen.** Every control floats in soft glass cards over the board, matching the design image Rahul chose on 2026-12-20: top-left card (Argon + TEACHER badge + class tabs with "+ New tab"), top-right card (Live status + device count, room code, Copy Link, Save, cloud status, teacher lock) with image/PDF/chat/voice icons beside it, a bottom dock with the 7 tool tabs as big pastel-coloured labelled buttons (Select, Pen, Shapes & Lines, Frames & Grids, Instruments, 3D Solids, Text Box), the active tab's tools in a floating sub-toolbar card next to the dock (collapsible with the ▾ button for full canvas), and a bottom-right card with the angle/radius/length readouts, Pan/Focus/Curtain/Delete/Clear/New, Undo/Redo, shortcuts/theme, frame navigation and zoom.

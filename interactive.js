@@ -7574,6 +7574,17 @@
     if (readout) readout.textContent = size + ' px';
   }
 
+  // v5.1: the sub-toolbar is hidden by default; choosing a tab opens it,
+  // tapping the same dock tab / the collapse button / the canvas closes it.
+  function setSubBarOpen(open) {
+    const el = document.getElementById('contextSubBar');
+    if (el) el.classList.toggle('subbar-hidden', !open);
+  }
+  function isSubBarOpen() {
+    const el = document.getElementById('contextSubBar');
+    return !!el && !el.classList.contains('subbar-hidden');
+  }
+
   function switchTab(tabName) {
     uiState.activeTab = tabName;
     // v4.25: the Pen tab always opens on the Pen tool itself — the last-used
@@ -7591,6 +7602,7 @@
     document.querySelectorAll('[data-tab-panel]').forEach((panel) => {
       panel.classList.toggle('hidden', panel.getAttribute('data-tab-panel') !== tabName);
     });
+    setSubBarOpen(true);
     updateCursorStyle();
   }
 
@@ -7598,16 +7610,32 @@
     // Main tool tabs
     document.querySelectorAll('[data-tab-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        switchTab(btn.getAttribute('data-tab-btn'));
+        const tabName = btn.getAttribute('data-tab-btn');
+        if (tabName === uiState.activeTab && isSubBarOpen()) setSubBarOpen(false);
+        else switchTab(tabName);
       });
     });
 
-    // v5.0: collapse/expand the floating sub-toolbar for full canvas.
+    // v5.1: the ▾ button closes the sub-toolbar (a dock tap reopens it);
+    // starting to draw / tapping the canvas closes it too.
     const btnCollapseSubBar = document.getElementById('btnCollapseSubBar');
-    const contextSubBarEl = document.getElementById('contextSubBar');
-    if (btnCollapseSubBar && contextSubBarEl) {
-      btnCollapseSubBar.addEventListener('click', () => {
-        contextSubBarEl.classList.toggle('subbar-collapsed');
+    if (btnCollapseSubBar) {
+      btnCollapseSubBar.addEventListener('click', () => setSubBarOpen(false));
+    }
+    const boardCanvasEl = document.getElementById('boardCanvas');
+    if (boardCanvasEl) {
+      boardCanvasEl.addEventListener('mousedown', () => setSubBarOpen(false));
+      boardCanvasEl.addEventListener('touchstart', () => setSubBarOpen(false), { passive: true });
+    }
+
+    // v5.1: room card (code / Copy Link / Save / cloud / lock) is hidden by
+    // default; tapping the Argon brand row shows/hides it. The Live pill
+    // and device count stay visible.
+    const brandRowEl = document.querySelector('#topLeftCard .brand-row');
+    const roomCardEl = document.getElementById('topRightCard');
+    if (brandRowEl && roomCardEl) {
+      brandRowEl.addEventListener('click', () => {
+        roomCardEl.classList.toggle('room-hidden');
       });
     }
 
