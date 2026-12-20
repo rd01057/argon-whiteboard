@@ -1,4 +1,9 @@
-# Geo Board — Geometry Whiteboard v5.3
+# Geo Board — Geometry Whiteboard v5.4
+
+## v5.4 — what is new (realistic instruments, 2026-12-20)
+1. **Compass, ruler and protractor redrawn in a realistic premium metal style** (Rahul chose "Style 1: Realistic" from three style pictures): brushed-silver compass legs with rose-gold collars, knurled hinge crown and grip stem, steel needle and graphite pencil point; clear-acrylic ruler and protractor with brushed-metal band, rose-gold edge trim and engraved markings.
+2. **Rendering only** — instrument behaviour is unchanged: hinge-ball rotate, leg move, pencil-tip resize, ruler snap-to-edge drawing, protractor flip and stamp ray, all markings (0–30 cm, 0–180°) exact and legible, students see the same instruments. Static ruler/protractor faces are cached offscreen so dragging stays smooth.
+3. Nothing else changes: tools, shortcuts, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical.
 
 ## v5.3 — what is new (Rahul's list, 2026-12-20, layout/UI + scroll fix)
 1. **The left tool strip is shorter** — all 7 tabs (Select to Text Box) fit on screen with no scrolling on a normal laptop window.

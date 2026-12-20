@@ -2544,47 +2544,164 @@
 
   // ---------------------------------------------------------
   // GEOMETRY INSTRUMENTS RENDERING
+  // v5.4: realistic premium metal redesign (Rahul chose "Style 1:
+  // Realistic" from the style pictures, 2026-12-20). Compass =
+  // brushed silver + rose-gold drafting compass; ruler/protractor =
+  // clear acrylic with brushed-metal band and rose-gold edge trim,
+  // engraved dark markings. RENDERING ONLY: geometry, hit tests,
+  // markings positions, sync payloads and student rendering are
+  // unchanged. Static faces (ruler, protractor dial) are cached
+  // offscreen; the compass draws ~30 cheap paths with offset
+  // silhouettes instead of per-frame shadowBlur, so dragging stays
+  // smooth.
   // ---------------------------------------------------------
-  function drawRuler(ruler) {
-    const w = ruler.lengthCm * PX_PER_CM; // 900px for 30 cm
-    const h = ruler.heightPx;
+  function gradOn(c, x1, y1, x2, y2, stops) {
+    const g = c.createLinearGradient(x1, y1, x2, y2);
+    for (const s of stops) g.addColorStop(s[0], s[1]);
+    return g;
+  }
+  function discGradOn(c, x, y, r0, r1, stops) {
+    const g = c.createRadialGradient(x, y, r0, x, y, r1);
+    for (const s of stops) g.addColorStop(s[0], s[1]);
+    return g;
+  }
+  // Brushed silver across a bar: dark edge, bright centre ridge, dark edge.
+  const SILVER_STOPS = [[0, '#7d8590'], [0.22, '#c3c9d1'], [0.5, '#eef1f4'], [0.78, '#b7bec8'], [1, '#6e767f']];
+  const ROSE_STOPS = [[0, '#8f4f3e'], [0.25, '#d99a86'], [0.5, '#f6cdbd'], [0.78, '#c97e66'], [1, '#7e4434']];
+  const STEEL_STOPS = [[0, '#565d66'], [0.3, '#9aa2ac'], [0.52, '#dde2e8'], [0.8, '#8b939d'], [1, '#4b5158']];
 
-    ctx.save();
-    ctx.translate(ruler.x, ruler.y);
-    ctx.rotate(ruler.rotation * DEG_TO_RAD);
-
-    // Shadow & translucent acrylic body
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 3;
-
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, 'rgba(240, 249, 255, 0.92)');
-    grad.addColorStop(1, 'rgba(224, 242, 254, 0.88)');
-    ctx.fillStyle = grad;
+  // Tapered metal bar from (x1,y1) to (x2,y2), widths w1 -> w2, with a
+  // cross-width metallic gradient, dark outline and a centre ridge
+  // highlight. Purely visual; callers keep their own geometry.
+  function metalBar(x1, y1, x2, y2, w1, w2, stops) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const d = Math.hypot(dx, dy) || 1;
+    const px = -dy / d, py = dx / d;
     ctx.beginPath();
-    ctx.roundRect(0, 0, w, h, [2, 2, 8, 8]);
+    ctx.moveTo(x1 + px * w1 / 2, y1 + py * w1 / 2);
+    ctx.lineTo(x2 + px * w2 / 2, y2 + py * w2 / 2);
+    ctx.lineTo(x2 - px * w2 / 2, y2 - py * w2 / 2);
+    ctx.lineTo(x1 - px * w1 / 2, y1 - py * w1 / 2);
+    ctx.closePath();
+    ctx.fillStyle = gradOn(ctx, x1 - px * w1 / 2, y1 - py * w1 / 2, x1 + px * w1 / 2, y1 + py * w1 / 2, stops);
     ctx.fill();
-
-    ctx.shadowColor = 'transparent';
-    ctx.strokeStyle = '#0284c7';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(43, 47, 54, 0.55)';
+    ctx.lineWidth = 0.8;
     ctx.stroke();
+    // Centre ridge highlight (brushed-metal sheen line)
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
 
-    // Top beveled straightedge highlight
-    ctx.fillStyle = 'rgba(2, 132, 199, 0.14)';
-    ctx.fillRect(0, 0, w, 5);
-
-    // Millimeter & Centimeter ticks (0 to 30 cm)
-    ctx.strokeStyle = '#0f172a';
-    ctx.fillStyle = '#0f172a';
-    ctx.font = '600 10px Inter, sans-serif';
+  // Round metal knob (rotate / resize / ray handles): disc-gradient
+  // disc, knurled rim ticks, engraved glyph. Accent ring keeps the
+  // old colour-coding so handles stay recognisable.
+  function metalKnob(x, y, r, glyph, accent) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y + 1.5, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = discGradOn(ctx, x - r * 0.35, y - r * 0.35, r * 0.1, r * 1.25,
+      [[0, '#f7e3d8'], [0.45, '#dfa58e'], [0.8, '#b96f57'], [1, '#8a4c3a']]);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    // Knurl ticks around the rim
+    ctx.beginPath();
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.moveTo(x + Math.cos(a) * (r - 2.4), y + Math.sin(a) * (r - 2.4));
+      ctx.lineTo(x + Math.cos(a) * (r - 0.6), y + Math.sin(a) * (r - 0.6));
+    }
+    ctx.strokeStyle = 'rgba(90, 45, 32, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#fff7f2';
+    ctx.font = 'bold ' + Math.round(r * 1.05) + 'px Inter, sans-serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(glyph, x, y + 0.5);
+    ctx.restore();
+  }
 
+  // v5.4: offscreen cache for the static ruler face (acrylic body,
+  // metal band, 301 engraved ticks, numbers). Rebuilds only when the
+  // length, height or render scale changes; the angle text and the
+  // two handle knobs stay dynamic.
+  let rulerFaceCache = { key: '', canvas: null, pad: 16 };
+  function getRulerFaceCanvas(ruler) {
+    const w = ruler.lengthCm * PX_PER_CM;
+    const h = ruler.heightPx;
+    const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, viewport.zoom));
+    const scale = Math.round(dpr * 2) / 2;
+    const key = ruler.lengthCm + '|' + h + '|' + scale;
+    if (rulerFaceCache.canvas && rulerFaceCache.key === key) return rulerFaceCache;
+    const pad = rulerFaceCache.pad;
+    const off = document.createElement('canvas');
+    off.width = Math.ceil((w + pad * 2) * scale);
+    off.height = Math.ceil((h + pad * 2) * scale);
+    const c = off.getContext('2d');
+    c.scale(scale, scale);
+    c.translate(pad, pad);
+
+    // Soft shadow baked into the cached face (no per-frame shadowBlur)
+    c.shadowColor = 'rgba(15, 23, 42, 0.28)';
+    c.shadowBlur = 10;
+    c.shadowOffsetY = 4;
+    // Clear acrylic body with a warm premium tint
+    c.fillStyle = gradOn(c, 0, 0, 0, h,
+      [[0, 'rgba(252, 250, 247, 0.94)'], [0.55, 'rgba(244, 241, 238, 0.90)'], [1, 'rgba(233, 228, 224, 0.92)']]);
+    c.beginPath();
+    c.roundRect(0, 0, w, h, [3, 3, 9, 9]);
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = 'rgba(120, 113, 108, 0.65)';
+    c.lineWidth = 1.2;
+    c.stroke();
+
+    // Brushed-silver band along the bottom, rose-gold edge trim
+    const bandH = 15;
+    c.save();
+    c.beginPath();
+    c.roundRect(0, 0, w, h, [3, 3, 9, 9]);
+    c.clip();
+    c.fillStyle = gradOn(c, 0, h - bandH, 0, h, SILVER_STOPS);
+    c.fillRect(0, h - bandH, w, bandH);
+    c.fillStyle = gradOn(c, 0, h - 3.5, 0, h, ROSE_STOPS);
+    c.fillRect(0, h - 3.5, w, 3.5);
+    // Acrylic top bevel highlight + straightedge line
+    c.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    c.fillRect(0, 0, w, 2);
+    c.fillStyle = 'rgba(180, 120, 100, 0.35)';
+    c.fillRect(0, 2, w, 1.4);
+    // Diagonal glass sheen
+    c.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    c.beginPath();
+    c.moveTo(w * 0.08, h);
+    c.lineTo(w * 0.30, 0);
+    c.lineTo(w * 0.42, 0);
+    c.lineTo(w * 0.20, h);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    // Engraved millimeter & centimeter ticks (0 to 30 cm) — geometry
+    // identical to v5.3: 6/10/15px ticks, numbers at y=25.
+    c.strokeStyle = '#26292f';
+    c.fillStyle = '#26292f';
+    c.font = '600 10px Inter, sans-serif';
+    c.textAlign = 'center';
     const totalMm = ruler.lengthCm * 10;
     const pxPerMm = PX_PER_CM / 10; // 3px per mm
-
-    ctx.beginPath();
+    c.beginPath();
     for (let mm = 0; mm <= totalMm; mm++) {
       const x = mm * pxPerMm;
       let tickH = 6;
@@ -2593,53 +2710,59 @@
       } else if (mm % 5 === 0) {
         tickH = 10;
       }
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, tickH);
-
+      c.moveTo(x, 0);
+      c.lineTo(x, tickH);
       if (mm % 10 === 0) {
         const cmVal = mm / 10;
         const labelX = cmVal === 0 ? x + 6 : (cmVal === ruler.lengthCm ? x - 8 : x);
-        ctx.fillText(String(cmVal), labelX, 25);
+        c.fillText(String(cmVal), labelX, 25);
       }
     }
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    c.lineWidth = 1;
+    c.stroke();
+    // Engraved "cm" unit near the right end, as on a real ruler
+    c.font = '600 9px Inter, sans-serif';
+    c.fillStyle = 'rgba(38, 41, 47, 0.75)';
+    c.textAlign = 'right';
+    c.fillText('cm', w - 6, 25);
 
-    // Ruler label & angle badge
+    rulerFaceCache = { key: key, canvas: off, pad: pad, w: w, h: h };
+    return rulerFaceCache;
+  }
+
+  function drawRuler(ruler) {
+    const w = ruler.lengthCm * PX_PER_CM; // 900px for 30 cm
+    const h = ruler.heightPx;
+
+    ctx.save();
+    ctx.translate(ruler.x, ruler.y);
+    ctx.rotate(ruler.rotation * DEG_TO_RAD);
+
+    const face = getRulerFaceCanvas(ruler);
+    ctx.drawImage(face.canvas, -face.pad, -face.pad, w + face.pad * 2, h + face.pad * 2);
+
+    // Ruler label & angle badge, engraved on the metal band
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
     ctx.font = '600 11px Inter, sans-serif';
-    ctx.fillStyle = '#0369a1';
-    ctx.fillText(ruler.lengthCm.toFixed(1) + ' cm Drafting Ruler  (' + (((ruler.rotation % 360) + 360) % 360).toFixed(1) + '°)', 18, h - 10);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    const label = ruler.lengthCm.toFixed(1) + ' cm Drafting Ruler  (' + (((ruler.rotation % 360) + 360) % 360).toFixed(1) + '°)';
+    ctx.fillText(label, 44, h - 4.5);
+    ctx.fillStyle = '#33373e';
+    ctx.fillText(label, 44, h - 5.5);
 
-    // Rotate handle on the right side
-    const rx = w - 24;
-    const ry = h / 2 + 4;
-    ctx.fillStyle = '#0284c7';
-    ctx.beginPath();
-    ctx.arc(rx, ry, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('⟳', rx, ry);
-
-    // Resize handle on the left end (drag to change length)
-    ctx.fillStyle = '#d97706';
-    ctx.beginPath();
-    ctx.arc(24, h / 2 + 4, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('↔', 24, h / 2 + 4);
+    // Rotate handle on the right side (rose-gold knob, blue accent ring)
+    metalKnob(w - 24, h / 2 + 4, 11, '⟳', '#0284c7');
+    // Resize handle on the left end (drag to change length, amber ring)
+    metalKnob(24, h / 2 + 4, 11, '↔', '#d97706');
 
     ctx.restore();
   }
 
   // v4.12: Offscreen bitmap cache for the static protractor dial (181 degree ticks + 38 labels).
   // Rebuilds only when radius or DPR changes, cutting protractor render cost by ~90%.
+  // v5.4: dial restyled as clear acrylic with rose-gold rim and engraved
+  // markings; tick/label geometry identical to v5.3.
   let protractorDialCache = { radius: 0, scale: 0, canvas: null, ox: 0, oy: 0 };
   function getProtractorDialCanvas(R) {
     const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, viewport.zoom));
@@ -2659,13 +2782,12 @@
     octx.scale(scale, scale);
     octx.translate(ox, oy);
 
-    // Outer semi-circle + base strip
-    octx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-    octx.shadowBlur = 14;
-    octx.shadowOffsetY = 3;
-    octx.fillStyle = 'rgba(238, 242, 255, 0.88)';
-    octx.strokeStyle = '#4f46e5';
-    octx.lineWidth = 1.6;
+    // Outer semi-circle + base strip: clear acrylic, warm tint
+    octx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+    octx.shadowBlur = 12;
+    octx.shadowOffsetY = 4;
+    octx.fillStyle = gradOn(octx, 0, -R, 0, 20,
+      [[0, 'rgba(252, 250, 247, 0.92)'], [0.6, 'rgba(245, 242, 239, 0.88)'], [1, 'rgba(234, 229, 225, 0.92)']]);
     octx.beginPath();
     octx.arc(0, 0, R, Math.PI, 0, false);
     octx.lineTo(R, 20);
@@ -2673,21 +2795,54 @@
     octx.closePath();
     octx.fill();
     octx.shadowColor = 'transparent';
-    octx.stroke();
 
-    // Inner cutout window
+    // Rose-gold rim band + silver outer edge + base trim
+    octx.beginPath();
+    octx.arc(0, 0, R - 2.5, Math.PI, 0, false);
+    octx.strokeStyle = gradOn(octx, -R, 0, R, 0, ROSE_STOPS);
+    octx.lineWidth = 5;
+    octx.stroke();
+    octx.beginPath();
+    octx.arc(0, 0, R, Math.PI, 0, false);
+    octx.lineTo(R, 20);
+    octx.lineTo(-R, 20);
+    octx.closePath();
+    octx.strokeStyle = 'rgba(110, 118, 127, 0.8)';
+    octx.lineWidth = 1.4;
+    octx.stroke();
+    octx.fillStyle = gradOn(octx, 0, 16.5, 0, 20, ROSE_STOPS);
+    octx.fillRect(-R + 2, 16.5, R * 2 - 4, 3.5);
+    // Acrylic sheen sweep
+    octx.save();
+    octx.beginPath();
+    octx.arc(0, 0, R, Math.PI, 0, false);
+    octx.lineTo(R, 20);
+    octx.lineTo(-R, 20);
+    octx.closePath();
+    octx.clip();
+    octx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+    octx.beginPath();
+    octx.moveTo(-R * 0.55, 20);
+    octx.lineTo(-R * 0.05, -R);
+    octx.lineTo(R * 0.22, -R);
+    octx.lineTo(-R * 0.28, 20);
+    octx.closePath();
+    octx.fill();
+    octx.restore();
+
+    // Inner cutout window (clearer acrylic, silver ring)
     octx.beginPath();
     octx.arc(0, 0, R * 0.42, Math.PI, 0, false);
     octx.closePath();
-    octx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    octx.fillStyle = 'rgba(255, 255, 255, 0.38)';
     octx.fill();
-    octx.strokeStyle = 'rgba(79, 70, 229, 0.35)';
-    octx.lineWidth = 1;
+    octx.strokeStyle = 'rgba(125, 133, 144, 0.75)';
+    octx.lineWidth = 1.2;
     octx.stroke();
 
-    // Baseline and origin crosshairs
+    // Baseline and origin crosshairs (engraved)
     octx.beginPath();
-    octx.strokeStyle = '#312e81';
+    octx.strokeStyle = 'rgba(38, 41, 47, 0.8)';
     octx.lineWidth = 1.4;
     octx.moveTo(-R + 8, 0);
     octx.lineTo(R - 8, 0);
@@ -2695,13 +2850,21 @@
     octx.lineTo(0, 14);
     octx.stroke();
 
-    // Origin vertex target
-    octx.fillStyle = '#4f46e5';
+    // Origin vertex: metal ring with dark centre pin
     octx.beginPath();
-    octx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    octx.arc(0, 0, 7, 0, Math.PI * 2);
+    octx.fillStyle = discGradOn(octx, -2, -2, 1, 8, [[0, '#f6cdbd'], [0.6, '#d99a86'], [1, '#8f4f3e']]);
+    octx.fill();
+    octx.strokeStyle = 'rgba(90, 45, 32, 0.7)';
+    octx.lineWidth = 1;
+    octx.stroke();
+    octx.fillStyle = '#26292f';
+    octx.beginPath();
+    octx.arc(0, 0, 2.6, 0, Math.PI * 2);
     octx.fill();
 
-    // Batch minor and major degree ticks into two paths instead of 181 stroke() calls
+    // Batch minor and major degree ticks into two paths instead of 181 stroke() calls.
+    // Tick geometry identical to v5.3 (5/9px minor, 14px major from radius R).
     octx.textAlign = 'center';
     octx.textBaseline = 'middle';
     octx.beginPath();
@@ -2710,10 +2873,10 @@
       const rad = -deg * DEG_TO_RAD;
       const cos = Math.cos(rad), sin = Math.sin(rad);
       const tickLen = deg % 5 === 0 ? 9 : 5;
-      octx.moveTo(cos * R, sin * R);
-      octx.lineTo(cos * (R - tickLen), sin * (R - tickLen));
+      octx.moveTo(cos * (R - 5), sin * (R - 5));
+      octx.lineTo(cos * (R - 5 - tickLen), sin * (R - 5 - tickLen));
     }
-    octx.strokeStyle = 'rgba(49, 46, 129, 0.65)';
+    octx.strokeStyle = 'rgba(38, 41, 47, 0.72)';
     octx.lineWidth = 0.8;
     octx.stroke();
 
@@ -2721,23 +2884,23 @@
     for (let deg = 0; deg <= 180; deg += 10) {
       const rad = -deg * DEG_TO_RAD;
       const cos = Math.cos(rad), sin = Math.sin(rad);
-      octx.moveTo(cos * R, sin * R);
-      octx.lineTo(cos * (R - 14), sin * (R - 14));
+      octx.moveTo(cos * (R - 5), sin * (R - 5));
+      octx.lineTo(cos * (R - 19), sin * (R - 19));
     }
-    octx.strokeStyle = '#1e1b4b';
+    octx.strokeStyle = '#1d2026';
     octx.lineWidth = 1.2;
     octx.stroke();
 
     for (let deg = 0; deg <= 180; deg += 10) {
       const rad = -deg * DEG_TO_RAD;
       const cos = Math.cos(rad), sin = Math.sin(rad);
-      const rInner = R - 24;
+      const rInner = R - 29;
       octx.font = '600 9px Inter, sans-serif';
-      octx.fillStyle = '#1e40af';
+      octx.fillStyle = '#1d2026';
       octx.fillText(String(deg), cos * rInner, sin * rInner);
-      const rOuter = R - 38;
+      const rOuter = R - 43;
       octx.font = '500 8.5px Inter, sans-serif';
-      octx.fillStyle = '#6d28d9';
+      octx.fillStyle = '#9a4a3a';
       octx.fillText(String(180 - deg), cos * rOuter, sin * rOuter);
     }
 
@@ -2757,39 +2920,36 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Active Angle Ray & Shaded Angle Sector
+    // Active Angle Ray & Shaded Angle Sector (rose tint, copper edge)
     const rayRad = -prot.rayAngle * DEG_TO_RAD;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.arc(0, 0, 52, 0, rayRad, true);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.24)';
+    ctx.fillStyle = 'rgba(217, 154, 134, 0.28)';
     ctx.fill();
-    ctx.strokeStyle = '#d97706';
+    ctx.strokeStyle = '#a85d4f';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Ray line from vertex to Ray Handle
+    // Ray line from vertex to Ray Handle (copper, with pale core)
     const hx = Math.cos(rayRad) * (R + 14);
     const hy = Math.sin(rayRad) * (R + 14);
     ctx.beginPath();
-    ctx.strokeStyle = '#ea580c';
+    ctx.strokeStyle = '#9a4a3a';
     ctx.lineWidth = 2.5;
     ctx.moveTo(0, 0);
     ctx.lineTo(hx, hy);
     ctx.stroke();
-
-    // Draggable Ray Handle
-    ctx.fillStyle = '#ea580c';
     ctx.beginPath();
-    ctx.arc(hx, hy, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(246, 205, 189, 0.85)';
+    ctx.lineWidth = 1;
+    ctx.moveTo(0, 0);
+    ctx.lineTo(hx, hy);
     ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 10px Inter, sans-serif';
-    ctx.fillText('∠', hx, hy);
+
+    // Draggable Ray Handle (metal knob, orange accent ring)
+    metalKnob(hx, hy, 11, '∠', '#ea580c');
 
     // Live Angle Readout Pill on Protractor
     const angleStr = prot.rayAngle.toFixed(1) + '°  (' + (180 - prot.rayAngle).toFixed(1) + '°)';
@@ -2801,25 +2961,10 @@
     ctx.font = 'bold 11px Inter, sans-serif';
     ctx.fillText('∠ ' + angleStr, 0, -25);
 
-    // Rotate Handle at right baseline corner
-    const rx = R - 16;
-    const ry = 10;
-    ctx.fillStyle = '#4f46e5';
-    ctx.beginPath();
-    ctx.arc(rx, ry, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 11px Inter, sans-serif';
-    ctx.fillText('⟳', rx, ry);
-
-    // Resize Handle at left baseline corner (drag to change size)
-    ctx.fillStyle = '#d97706';
-    ctx.beginPath();
-    ctx.arc(-(R - 16), 10, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 11px Inter, sans-serif';
-    ctx.fillText('↔', -(R - 16), 10);
+    // Rotate Handle at right baseline corner (indigo accent ring)
+    metalKnob(R - 16, 10, 10, '⟳', '#4f46e5');
+    // Resize Handle at left baseline corner (drag to change size, amber ring)
+    metalKnob(-(R - 16), 10, 10, '↔', '#d97706');
 
     ctx.restore();
   }
@@ -2874,65 +3019,149 @@
     // base (a round cap at the tip would poke out past the spike). The
     // drag areas are unchanged (distance-based hit test), so grabbing the
     // tips works exactly as before.
+    // v5.4: legs are tapered brushed-silver bars with rose-gold collars;
+    // the spike calls and leg endpoints below are unchanged.
     const SPIKE_LEN = 20;
     const legBase = (tx, ty) => {
       const d = Math.hypot(tx - hinge.x, ty - hinge.y) || 1;
       return { x: tx - ((tx - hinge.x) / d) * SPIKE_LEN, y: ty - ((ty - hinge.y) / d) * SPIKE_LEN };
     };
-    // Left leg: Hinge to Needle
     const nBase = legBase(comp.nx, comp.ny);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 6;
+    const pBase = legBase(comp.px, comp.py);
+
+    // Soft offset shadow silhouettes (cheap; no per-frame shadowBlur)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.20)';
+    ctx.lineWidth = 11;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(hinge.x + 3, hinge.y + 5);
+    ctx.lineTo(nBase.x + 3, nBase.y + 5);
+    ctx.moveTo(hinge.x + 3, hinge.y + 5);
+    ctx.lineTo(pBase.x + 3, pBase.y + 5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Left leg: Hinge to Needle — tapered brushed-silver bar. The
+    // centreline stroke ends exactly at the spike base, as before.
+    metalBar(hinge.x, hinge.y, nBase.x, nBase.y, 13, 7.5, SILVER_STOPS);
+    ctx.strokeStyle = 'rgba(70, 77, 86, 0.65)';
+    ctx.lineWidth = 1.4;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(hinge.x, hinge.y);
     ctx.lineTo(nBase.x, nBase.y);
     ctx.stroke();
 
-    // Right leg: Hinge to Pencil
-    const pBase = legBase(comp.px, comp.py);
-    ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 6;
+    // Right leg: Hinge to Pencil — same bar, slightly darker steel
+    metalBar(hinge.x, hinge.y, pBase.x, pBase.y, 13, 7.5, STEEL_STOPS);
+    ctx.strokeStyle = 'rgba(60, 66, 74, 0.65)';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(hinge.x, hinge.y);
     ctx.lineTo(pBase.x, pBase.y);
     ctx.stroke();
 
+    // Rose-gold collars where the legs meet the tips (needle chuck and
+    // pencil holder), with a knurled band on the pencil holder.
+    const collar = (base, tip) => {
+      const d = Math.hypot(tip.x - hinge.x, tip.y - hinge.y) || 1;
+      const ux = (tip.x - hinge.x) / d, uy = (tip.y - hinge.y) / d;
+      const cx1 = base.x - ux * 13, cy1 = base.y - uy * 13;
+      metalBar(cx1, cy1, base.x, base.y, 10.5, 9, ROSE_STOPS);
+      return { ux: ux, uy: uy, cx1: cx1, cy1: cy1 };
+    };
+    collar(nBase, { x: comp.nx, y: comp.ny });
+    const pCol = collar(pBase, { x: comp.px, y: comp.py });
+    // Pencil colour band on the holder — keeps the pen-colour cue
+    metalBar(pCol.cx1 - pCol.ux * 5, pCol.cy1 - pCol.uy * 5, pCol.cx1, pCol.cy1, 10.5, 10.5,
+      [[0, comp.color || '#dc2626'], [0.5, comp.color || '#dc2626'], [1, comp.color || '#dc2626']]);
+
     // Needle tip: steel spike, apex exactly on the pivot point.
     drawSpikeTip(comp.nx, comp.ny, hinge.x, hinge.y, SPIKE_LEN, 4.5, '#94a3b8', '#64748b');
+    // Needle sheen: pale facet line down one side of the spike
+    ctx.beginPath();
+    ctx.moveTo(comp.nx, comp.ny);
+    ctx.lineTo(nBase.x, nBase.y);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
     // Pencil tip: sharpened pencil — coloured spike with a dark graphite
     // point, apex exactly on the radius point.
     drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, SPIKE_LEN, 5, comp.color || '#dc2626', null);
     drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, 6, 1.8, '#1e293b', null);
 
+    // Knurled grip stem above the hinge, pointing away from the legs
+    // (visual only — the hinge hit area is unchanged).
+    const midX = (comp.nx + comp.px) / 2, midY = (comp.ny + comp.py) / 2;
+    let gx = hinge.x - midX, gy = hinge.y - midY;
+    const gd = Math.hypot(gx, gy) || 1;
+    gx /= gd; gy /= gd;
+    const stemX1 = hinge.x + gx * 9, stemY1 = hinge.y + gy * 9;
+    const stemX2 = hinge.x + gx * 34, stemY2 = hinge.y + gy * 34;
+    metalBar(stemX1, stemY1, stemX2, stemY2, 10, 8.5, ROSE_STOPS);
+    ctx.beginPath();
+    for (let i = 1; i <= 4; i++) {
+      const t = i / 5;
+      const cxp = stemX1 + (stemX2 - stemX1) * t;
+      const cyp = stemY1 + (stemY2 - stemY1) * t;
+      ctx.moveTo(cxp - (-gy) * 4.4, cyp - gx * 4.4);
+      ctx.lineTo(cxp + (-gy) * 4.4, cyp + gx * 4.4);
+    }
+    ctx.strokeStyle = 'rgba(90, 45, 32, 0.6)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(stemX2, stemY2, 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = discGradOn(ctx, stemX2 - 1.5, stemY2 - 1.5, 0.5, 5.5,
+      [[0, '#f6cdbd'], [0.6, '#d99a86'], [1, '#8f4f3e']]);
+    ctx.fill();
+
     // Hinge crown — v4.26: drag the ball to ROTATE the compass around
     // the needle (size locked); drag the legs to move it.
+    // v5.4: rose-gold crown disc with knurled rim, silver centre and
+    // screw slot; the ✥ rotate cue stays in the middle.
     ctx.textAlign = 'center'; // v4.23: the old needle-tip block set this;
     ctx.textBaseline = 'middle'; // the ✥ / ↻ / radius texts below rely on it.
-    ctx.fillStyle = '#1e293b';
     ctx.beginPath();
-    ctx.arc(hinge.x, hinge.y, 13, 0, Math.PI * 2);
+    ctx.arc(hinge.x + 2, hinge.y + 3, 14, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
     ctx.fill();
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(hinge.x, hinge.y, 14, 0, Math.PI * 2);
+    ctx.fillStyle = discGradOn(ctx, hinge.x - 5, hinge.y - 5, 2, 19,
+      [[0, '#f9e2d4'], [0.45, '#e0a68d'], [0.8, '#b96f57'], [1, '#7e4434']]);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(90, 45, 32, 0.75)';
+    ctx.lineWidth = 1.2;
     ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
+    // Knurled rim ticks
+    ctx.beginPath();
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      ctx.moveTo(hinge.x + Math.cos(a) * 11.6, hinge.y + Math.sin(a) * 11.6);
+      ctx.lineTo(hinge.x + Math.cos(a) * 13.6, hinge.y + Math.sin(a) * 13.6);
+    }
+    ctx.strokeStyle = 'rgba(90, 45, 32, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Silver centre boss + screw slot
+    ctx.beginPath();
+    ctx.arc(hinge.x, hinge.y, 8.6, 0, Math.PI * 2);
+    ctx.fillStyle = discGradOn(ctx, hinge.x - 3, hinge.y - 3, 1, 11,
+      [[0, '#f4f6f8'], [0.55, '#c9ced6'], [1, '#7d8590']]);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(70, 77, 86, 0.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#2b2f36';
     ctx.font = 'bold 10px Inter, sans-serif';
     ctx.fillText('✥', hinge.x, hinge.y);
 
     // Swing-to-draw handle beyond the pencil: drag it around the needle to trace an arc (or a full circle)
     const drawDot = getCompassDrawDot(comp);
-    ctx.fillStyle = '#16a34a';
-    ctx.beginPath();
-    ctx.arc(drawDot.x, drawDot.y, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 11px Inter, sans-serif';
-    ctx.fillText('↻', drawDot.x, drawDot.y);
+    metalKnob(drawDot.x, drawDot.y, 11, '↻', '#16a34a');
 
     // Live radius badge at midpoint between needle and pencil
     const mx = (comp.nx + comp.px) / 2;
