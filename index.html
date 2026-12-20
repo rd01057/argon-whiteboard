@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Argon v5.1 -->
+<!-- Geo Board v5.2 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Argon — Geometry Whiteboard</title>
+  <title>Geo Board — Geometry Whiteboard</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/dist/umd/supabase.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -688,11 +688,57 @@ body.student-mode #bottomRightCard { display: none; }
   #bottomRightCard .act-label { display: block; font-size: 8.5px; }
 }
 
+/* ===== Geo Board v5.2 — left vertical dock, room card under brand (2026-12-20) =====
+   Rahul's list: dock moves to the left edge vertically (mirroring the
+   v5.1 right strip), sub-toolbar floats beside it; the room card opens
+   just below the brand card; renamed Argon -> Geo Board. Layout only. */
+
+/* Top-left column: brand card, room card drops below it when shown */
+#topLeftWrap {
+  position: absolute; top: 14px; left: 14px; z-index: 32;
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  max-width: min(340px, 62vw);
+}
+#topLeftCard { position: static; max-width: 100%; }
+#topRightCard { width: 196px; }
+
+/* Left vertical dock strip; sub-toolbar floats to its right */
+#bottomBar {
+  left: 14px; right: auto; bottom: 14px; top: 158px;
+  max-width: calc(100vw - 122px); align-items: flex-start;
+}
+#bottomDock {
+  flex-direction: column; overflow-x: hidden; overflow-y: auto;
+  max-height: 100%; padding: 9px 8px;
+}
+.dock-btn { min-width: 72px; width: 72px; }
+.dock-btn:hover { transform: translateX(1px); }
+#contextSubBar {
+  max-width: calc(100vw - 240px); max-height: 100%;
+  overflow-x: hidden; overflow-y: auto;
+}
+
+@media (max-width: 1100px) {
+  #bottomBar { max-width: calc(100vw - 122px); right: auto; bottom: 14px; top: 158px; }
+  #contextSubBar { max-width: calc(100vw - 240px); }
+}
+@media (max-width: 720px) {
+  #topLeftWrap { top: 8px; left: 8px; max-width: 54vw; }
+  #topRightCard { width: 168px; }
+  #bottomBar { left: 8px; right: auto; bottom: 10px; top: 118px; max-width: calc(100vw - 80px); }
+  #bottomDock { padding: 6px 5px; }
+  .dock-btn { min-width: 56px; width: 56px; padding: 5px 2px 4px; }
+  .dock-ico { width: 32px; height: 32px; font-size: 15px; border-radius: 10px; }
+  .dock-label { font-size: 8.5px; max-width: 52px; }
+  #contextSubBar { max-width: calc(100vw - 150px); max-height: 100%; }
+}
+
   </style>
 </head>
 
 <body class="h-screen w-screen overflow-hidden select-none">
-  <!-- Argon v5.1: right vertical strip, hidden sub-toolbar + room card (v5.0 "Premium Dock" base).
+  <!-- Geo Board v5.2 (renamed from Argon): left vertical dock, room card under
+       the brand card; v5.1 right strip + hidden sub-toolbar/room card retained.
        Layout/styling only — every control keeps its v4.30 id, classes and
        handlers; interactive.js/sync.js logic is unchanged. -->
   <div id="boardShell">
@@ -796,28 +842,47 @@ body.student-mode #bottomRightCard { display: none; }
         </div>
     </main>
 
-    <!-- Top-left card: brand + class tabs -->
-    <div id="topLeftCard" class="argon-card" aria-label="Argon and class tabs">
+    <!-- Top-left: brand card + room card below it (v5.2) -->
+    <div id="topLeftWrap">
+    <div id="topLeftCard" class="argon-card" aria-label="Geo Board and class tabs">
       <div class="brand-row" title="Tap to show / hide the room card (code, Copy Link, Save)">
         <div class="brand-logo">
           △
         </div>
         <div class="brand-text">
           <div class="flex items-center gap-1.5">
-            <h1 class="brand-name">Argon</h1>
+            <h1 class="brand-name">Geo Board</h1>
             <span id="teacherBadge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold tracking-wide uppercase">Teacher</span>
           </div>
           <p id="activeRoomLabel" class="text-[11px] font-medium text-slate-500 leading-none mt-0.5">Offline / Solo</p>
         </div>
-      </div>
       </div>
       <div id="classTabBar" aria-label="Class tabs">
         <span class="text-xs font-semibold text-slate-500 flex-shrink-0">Classes:</span>
         <div id="classTabBarInner" class="flex items-center gap-1.5 flex-wrap"></div>
       </div>
     </div>
+      <div id="topRightCard" class="argon-card room-hidden" aria-label="Room sync">
+        <div class="sync-code-row">
+          <span class="sync-code-label">Code:</span>
+        <input
+          type="text"
+          id="roomCodeInput"
+          placeholder="ROOM CODE"
+          maxlength="12"
+          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-white font-mono uppercase w-28 text-xs focus:outline-none focus:border-blue-400"
+        />
+          <button type="button" id="btnTeacherMode" class="lock-btn" title="Teacher mode — enter password">🔒</button>
+        </div>
+        <div class="sync-actions-row">
+          <button type="button" id="btnCopyLink" class="sync-row-btn">🔗 Copy Link</button>
+          <button type="button" id="btnSaveCloudNow" class="sync-row-btn teacher-only" title="Save the current board to cloud now">☁ Save</button>
+        </div>
+      <div id="cloudStatusLine" class="w-full text-[11px] text-slate-400">Cloud: never saved yet</div>
+      </div>
+    </div>
 
-    <!-- Top-right: live/room card + icon card -->
+    <!-- Top-right: live pill + icon card -->
     <div id="topRightWrap">
       <div id="topRightRow">
       <div id="livePillCard" class="argon-card" aria-label="Live sync status">
@@ -840,24 +905,6 @@ body.student-mode #bottomRightCard { display: none; }
         </div>
       </div>
       </div>
-      </div>
-      <div id="topRightCard" class="argon-card room-hidden" aria-label="Room sync">
-        <div class="sync-code-row">
-          <span class="sync-code-label">Code:</span>
-        <input
-          type="text"
-          id="roomCodeInput"
-          placeholder="ROOM CODE"
-          maxlength="12"
-          class="px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-white font-mono uppercase w-28 text-xs focus:outline-none focus:border-blue-400"
-        />
-          <button type="button" id="btnTeacherMode" class="lock-btn" title="Teacher mode — enter password">🔒</button>
-        </div>
-        <div class="sync-actions-row">
-          <button type="button" id="btnCopyLink" class="sync-row-btn">🔗 Copy Link</button>
-          <button type="button" id="btnSaveCloudNow" class="sync-row-btn teacher-only" title="Save the current board to cloud now">☁ Save</button>
-        </div>
-      <div id="cloudStatusLine" class="w-full text-[11px] text-slate-400">Cloud: never saved yet</div>
       </div>
     </div>
 

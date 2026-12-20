@@ -1,4 +1,11 @@
-# Geometry Whiteboard — Argon v5.1
+# Geo Board — Geometry Whiteboard v5.2
+
+## v5.2 — what is new (Rahul's list, 2026-12-20, layout/UI only)
+1. **Renamed: Argon is now Geo Board** — brand name and page title. The web address (rd01057.github.io/argon-whiteboard), room codes, sync, cloud save and teacher password are unchanged; students' links keep working.
+2. **The tool dock is now a vertical strip on the left edge**, mirroring the right strip: Select, Pen, Shapes & Lines, Frames & Grids, Instruments, 3D Solids, Text Box stacked with the same pastel colours and labels. Tapping a tab opens that tab's tools in the floating sub-toolbar beside the strip (to its right); tapping the same tab, ▾, or the canvas closes it, as in v5.1.
+3. **The room card opens just below the Geo Board brand card** (top-left) instead of at the extreme right. Tap the brand name/logo to show/hide it, as in v5.1; the Live pill stays top-right.
+4. Nothing else changes: tools, shortcuts, instruments, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical.
+
 
 ## v5.1 — what is new (Rahul's UI fixes on v5.0, layout/UI only)
 1. **The bottom-right card is now a thin vertical strip on the right edge** — Pan, Focus, Curtain, Delete, Clear, New, Undo, Redo, Keys and Theme, icons with small labels. The angle/radius/length readouts, the F1/11 frame navigation and the zoom percentage +/− are removed from the UI (zoom still works with wheel/pinch, frame jump still works with the [ and ] keys).

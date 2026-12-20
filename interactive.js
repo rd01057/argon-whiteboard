@@ -7629,7 +7629,8 @@
     }
 
     // v5.1: room card (code / Copy Link / Save / cloud / lock) is hidden by
-    // default; tapping the Argon brand row shows/hides it. The Live pill
+    // default; tapping the Geo Board brand row shows/hides it (v5.2: the
+    // room card opens just below the brand card). The Live pill
     // and device count stay visible.
     const brandRowEl = document.querySelector('#topLeftCard .brand-row');
     const roomCardEl = document.getElementById('topRightCard');
