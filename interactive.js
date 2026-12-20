@@ -132,7 +132,7 @@
         ny: 280,          // needle Y
         px: 870,          // pencil X (default 150px = 5.0 cm)
         py: 280,          // pencil Y
-        color: '#dc2626'
+        color: '#0f172a' // v5.5: default = default pen colour (pencil follows pen colour)
       }
     },
     // v4.12: Spotlight / Reveal Curtain state (synced across peers)
@@ -591,6 +591,18 @@
     }
     switchClassTab(tabId, { follow: true });
   }
+  // v5.5: honest pen swatches — the first swatch stores ink (#0f172a),
+  // which displayColor renders near-white on the dark board. Its face
+  // and name now show the TRUE writing colour: white in dark theme,
+  // black in light theme. Stored stroke colour is unchanged, so saved
+  // boards and sync are untouched.
+  function updateInkSwatch() {
+    const btn = document.querySelector('[data-pen-color="#0f172a"]');
+    if (!btn) return;
+    btn.style.background = displayColor('#0f172a');
+    btn.title = currentTheme === 'dark' ? 'White' : 'Ink Black';
+    btn.setAttribute('aria-label', btn.title);
+  }
   function applyTheme(theme) {
     currentTheme = theme === 'light' ? 'light' : 'dark';
     try { window.localStorage.setItem('geo_wb_theme', currentTheme); } catch (e) {}
@@ -601,6 +613,7 @@
       btn.title = currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
     }
     updateCursorStyle(); // v4.8: the pen dot colour follows the theme
+    updateInkSwatch(); // v5.5: first swatch shows its true writing colour
     requestRender();
   }
   // ---- v4 cloud save (REST, anon key the user already pasted; never hardcoded) ----
@@ -2642,7 +2655,8 @@
     const h = ruler.heightPx;
     const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, viewport.zoom));
     const scale = Math.round(dpr * 2) / 2;
-    const key = ruler.lengthCm + '|' + h + '|' + scale;
+    const dark = currentTheme === 'dark'; // v5.5: transparent body, theme-aware engraving
+    const key = ruler.lengthCm + '|' + h + '|' + scale + '|' + currentTheme;
     if (rulerFaceCache.canvas && rulerFaceCache.key === key) return rulerFaceCache;
     const pad = rulerFaceCache.pad;
     const off = document.createElement('canvas');
@@ -2656,14 +2670,17 @@
     c.shadowColor = 'rgba(15, 23, 42, 0.28)';
     c.shadowBlur = 10;
     c.shadowOffsetY = 4;
-    // Clear acrylic body with a warm premium tint
-    c.fillStyle = gradOn(c, 0, 0, 0, h,
-      [[0, 'rgba(252, 250, 247, 0.94)'], [0.55, 'rgba(244, 241, 238, 0.90)'], [1, 'rgba(233, 228, 224, 0.92)']]);
+    // v5.5: much more transparent acrylic body (Rahul: only the white
+    // part see-through; digits/markings stay fully opaque below), so
+    // the drawing underneath shows clearly in both themes.
+    c.fillStyle = gradOn(c, 0, 0, 0, h, dark
+      ? [[0, 'rgba(226, 232, 240, 0.30)'], [0.55, 'rgba(203, 213, 225, 0.24)'], [1, 'rgba(186, 199, 214, 0.28)']]
+      : [[0, 'rgba(252, 250, 247, 0.34)'], [0.55, 'rgba(244, 241, 238, 0.28)'], [1, 'rgba(233, 228, 224, 0.32)']]);
     c.beginPath();
     c.roundRect(0, 0, w, h, [3, 3, 9, 9]);
     c.fill();
     c.shadowColor = 'transparent';
-    c.strokeStyle = 'rgba(120, 113, 108, 0.65)';
+    c.strokeStyle = dark ? 'rgba(226, 232, 240, 0.60)' : 'rgba(120, 113, 108, 0.70)';
     c.lineWidth = 1.2;
     c.stroke();
 
@@ -2678,12 +2695,12 @@
     c.fillStyle = gradOn(c, 0, h - 3.5, 0, h, ROSE_STOPS);
     c.fillRect(0, h - 3.5, w, 3.5);
     // Acrylic top bevel highlight + straightedge line
-    c.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    c.fillStyle = 'rgba(255, 255, 255, 0.45)';
     c.fillRect(0, 0, w, 2);
     c.fillStyle = 'rgba(180, 120, 100, 0.35)';
     c.fillRect(0, 2, w, 1.4);
     // Diagonal glass sheen
-    c.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    c.fillStyle = 'rgba(255, 255, 255, 0.08)';
     c.beginPath();
     c.moveTo(w * 0.08, h);
     c.lineTo(w * 0.30, 0);
@@ -2695,8 +2712,10 @@
 
     // Engraved millimeter & centimeter ticks (0 to 30 cm) — geometry
     // identical to v5.3: 6/10/15px ticks, numbers at y=25.
-    c.strokeStyle = '#26292f';
-    c.fillStyle = '#26292f';
+    // v5.5: engraving stays fully opaque; light on the dark board so
+    // digits stay sharp over the transparent body.
+    c.strokeStyle = dark ? '#f1f5f9' : '#26292f';
+    c.fillStyle = dark ? '#f1f5f9' : '#26292f';
     c.font = '600 10px Inter, sans-serif';
     c.textAlign = 'center';
     const totalMm = ruler.lengthCm * 10;
@@ -2722,7 +2741,7 @@
     c.stroke();
     // Engraved "cm" unit near the right end, as on a real ruler
     c.font = '600 9px Inter, sans-serif';
-    c.fillStyle = 'rgba(38, 41, 47, 0.75)';
+    c.fillStyle = dark ? 'rgba(241, 245, 249, 0.85)' : 'rgba(38, 41, 47, 0.75)';
     c.textAlign = 'right';
     c.fillText('cm', w - 6, 25);
 
@@ -2767,7 +2786,8 @@
   function getProtractorDialCanvas(R) {
     const dpr = Math.min(3, (window.devicePixelRatio || 1) * Math.max(1, viewport.zoom));
     const scale = Math.round(dpr * 2) / 2;
-    if (protractorDialCache.canvas && protractorDialCache.radius === R && protractorDialCache.scale === scale) {
+    const dark = currentTheme === 'dark'; // v5.5: transparent body, theme-aware engraving
+    if (protractorDialCache.canvas && protractorDialCache.radius === R && protractorDialCache.scale === scale && protractorDialCache.theme === currentTheme) {
       return protractorDialCache;
     }
     const pad = 28;
@@ -2786,8 +2806,10 @@
     octx.shadowColor = 'rgba(15, 23, 42, 0.28)';
     octx.shadowBlur = 12;
     octx.shadowOffsetY = 4;
-    octx.fillStyle = gradOn(octx, 0, -R, 0, 20,
-      [[0, 'rgba(252, 250, 247, 0.92)'], [0.6, 'rgba(245, 242, 239, 0.88)'], [1, 'rgba(234, 229, 225, 0.92)']]);
+    // v5.5: much more transparent acrylic (markings below stay opaque)
+    octx.fillStyle = gradOn(octx, 0, -R, 0, 20, dark
+      ? [[0, 'rgba(226, 232, 240, 0.30)'], [0.6, 'rgba(203, 213, 225, 0.24)'], [1, 'rgba(186, 199, 214, 0.28)']]
+      : [[0, 'rgba(252, 250, 247, 0.34)'], [0.6, 'rgba(245, 242, 239, 0.28)'], [1, 'rgba(234, 229, 225, 0.32)']]);
     octx.beginPath();
     octx.arc(0, 0, R, Math.PI, 0, false);
     octx.lineTo(R, 20);
@@ -2807,7 +2829,7 @@
     octx.lineTo(R, 20);
     octx.lineTo(-R, 20);
     octx.closePath();
-    octx.strokeStyle = 'rgba(110, 118, 127, 0.8)';
+    octx.strokeStyle = dark ? 'rgba(226, 232, 240, 0.60)' : 'rgba(110, 118, 127, 0.8)';
     octx.lineWidth = 1.4;
     octx.stroke();
     octx.fillStyle = gradOn(octx, 0, 16.5, 0, 20, ROSE_STOPS);
@@ -2820,7 +2842,7 @@
     octx.lineTo(-R, 20);
     octx.closePath();
     octx.clip();
-    octx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+    octx.fillStyle = 'rgba(255, 255, 255, 0.07)';
     octx.beginPath();
     octx.moveTo(-R * 0.55, 20);
     octx.lineTo(-R * 0.05, -R);
@@ -2834,15 +2856,15 @@
     octx.beginPath();
     octx.arc(0, 0, R * 0.42, Math.PI, 0, false);
     octx.closePath();
-    octx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+    octx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     octx.fill();
-    octx.strokeStyle = 'rgba(125, 133, 144, 0.75)';
+    octx.strokeStyle = dark ? 'rgba(226, 232, 240, 0.55)' : 'rgba(125, 133, 144, 0.75)';
     octx.lineWidth = 1.2;
     octx.stroke();
 
     // Baseline and origin crosshairs (engraved)
     octx.beginPath();
-    octx.strokeStyle = 'rgba(38, 41, 47, 0.8)';
+    octx.strokeStyle = dark ? 'rgba(241, 245, 249, 0.85)' : 'rgba(38, 41, 47, 0.8)';
     octx.lineWidth = 1.4;
     octx.moveTo(-R + 8, 0);
     octx.lineTo(R - 8, 0);
@@ -2876,7 +2898,7 @@
       octx.moveTo(cos * (R - 5), sin * (R - 5));
       octx.lineTo(cos * (R - 5 - tickLen), sin * (R - 5 - tickLen));
     }
-    octx.strokeStyle = 'rgba(38, 41, 47, 0.72)';
+    octx.strokeStyle = dark ? 'rgba(241, 245, 249, 0.75)' : 'rgba(38, 41, 47, 0.72)';
     octx.lineWidth = 0.8;
     octx.stroke();
 
@@ -2887,7 +2909,7 @@
       octx.moveTo(cos * (R - 5), sin * (R - 5));
       octx.lineTo(cos * (R - 19), sin * (R - 19));
     }
-    octx.strokeStyle = '#1d2026';
+    octx.strokeStyle = dark ? '#f8fafc' : '#1d2026';
     octx.lineWidth = 1.2;
     octx.stroke();
 
@@ -2896,15 +2918,15 @@
       const cos = Math.cos(rad), sin = Math.sin(rad);
       const rInner = R - 29;
       octx.font = '600 9px Inter, sans-serif';
-      octx.fillStyle = '#1d2026';
+      octx.fillStyle = dark ? '#f8fafc' : '#1d2026';
       octx.fillText(String(deg), cos * rInner, sin * rInner);
       const rOuter = R - 43;
       octx.font = '500 8.5px Inter, sans-serif';
-      octx.fillStyle = '#9a4a3a';
+      octx.fillStyle = dark ? '#f0b8a6' : '#9a4a3a';
       octx.fillText(String(180 - deg), cos * rOuter, sin * rOuter);
     }
 
-    protractorDialCache = { radius: R, scale: scale, canvas: off, ox: ox, oy: oy, w: w, h: h };
+    protractorDialCache = { radius: R, scale: scale, theme: currentTheme, canvas: off, ox: ox, oy: oy, w: w, h: h };
     return protractorDialCache;
   }
 
@@ -3073,9 +3095,13 @@
     };
     collar(nBase, { x: comp.nx, y: comp.ny });
     const pCol = collar(pBase, { x: comp.px, y: comp.py });
+    // v5.5: pencil colour follows the chosen pen colour (comp.color is
+    // set from the Pen tab, local to this device since v4.29), shown in
+    // its true writing colour — white pencil for ink on the dark board.
+    const pencilColor = displayColor(comp.color || uiState.penColor || '#0f172a');
     // Pencil colour band on the holder — keeps the pen-colour cue
     metalBar(pCol.cx1 - pCol.ux * 5, pCol.cy1 - pCol.uy * 5, pCol.cx1, pCol.cy1, 10.5, 10.5,
-      [[0, comp.color || '#dc2626'], [0.5, comp.color || '#dc2626'], [1, comp.color || '#dc2626']]);
+      [[0, pencilColor], [0.5, pencilColor], [1, pencilColor]]);
 
     // Needle tip: steel spike, apex exactly on the pivot point.
     drawSpikeTip(comp.nx, comp.ny, hinge.x, hinge.y, SPIKE_LEN, 4.5, '#94a3b8', '#64748b');
@@ -3089,7 +3115,7 @@
 
     // Pencil tip: sharpened pencil — coloured spike with a dark graphite
     // point, apex exactly on the radius point.
-    drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, SPIKE_LEN, 5, comp.color || '#dc2626', null);
+    drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, SPIKE_LEN, 5, pencilColor, null);
     drawSpikeTip(comp.px, comp.py, hinge.x, hinge.y, 6, 1.8, '#1e293b', null);
 
     // Knurled grip stem above the hinge, pointing away from the legs
@@ -4162,7 +4188,7 @@
             id: uid('stroke'),
             kind: 'freehand',
             isHighlighter: false,
-            color: comp.color || uiState.penColor || '#dc2626',
+            color: comp.color || uiState.penColor || '#0f172a',
             width: uiState.penWidth,
             points: [{ x: comp.px, y: comp.py }]
           }
@@ -5198,8 +5224,26 @@
     // Broadcast final instrument or object state
     if (act.type === 'compass_draw' && act.preview) {
       if (act.preview.points.length >= 2) {
+        pushHistory(); // v5.5: snapshot before arc+dot so one Undo removes both
         board.strokes.push(act.preview);
         window.BoardSync.send('stroke_add', act.preview);
+        // v5.5: mark the compass centre with a small dot (Rahul's ask).
+        // A normal single-point freehand stroke, so it syncs, saves,
+        // erases and rubs like any other stroke; old clients render it
+        // as a dot and ignore the centreDot flag. Skipped if an identical
+        // centre dot is already there (repeated arcs from one centre).
+        const dotExists = board.strokes.some((s) => s.centreDot && s.color === act.preview.color &&
+          s.points && s.points.length === 1 &&
+          Math.hypot(s.points[0].x - act.cx, s.points[0].y - act.cy) < 1);
+        if (!dotExists) {
+          const centreDot = {
+            id: uid('stroke'), kind: 'freehand', centreDot: true,
+            isHighlighter: false, color: act.preview.color, width: 7,
+            points: [{ x: act.cx, y: act.cy }]
+          };
+          board.strokes.push(centreDot);
+          window.BoardSync.send('stroke_add', centreDot);
+        }
         const deg = Math.round((act.sweep || 0) * RAD_TO_DEG);
         showToast(deg >= 359 ? 'Drew a full circle by swing' : 'Drew an arc (' + deg + '°)');
       }

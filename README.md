@@ -1,4 +1,11 @@
-# Geo Board — Geometry Whiteboard v5.4
+# Geo Board — Geometry Whiteboard v5.5
+
+## v5.5 — what is new (Rahul's list, 2026-12-20)
+1. **Ruler and protractor are much more transparent** — only the white/clear body is see-through, so the drawing underneath shows clearly. Digits, ticks, markings, metal trims and knobs stay fully opaque and sharp (markings turn light on the dark board so they stay readable over the transparent body).
+2. **The compass marks its centre** — drawing an arc or circle now leaves a small centre dot in the arc's colour. One Undo removes arc and dot together; the dot erases/rubs like a normal stroke and students see it too.
+3. **Compass pencil colour follows the pen colour** — pick a colour in the Pen tab and the compass pencil (band + tip) shows that colour, in its true writing colour (white pencil for ink on the dark board). No more always-red pencil.
+4. **Honest pen swatches** — the first colour is now **White** on the dark board (it writes white, as before) and **Ink Black** on the light board (writes black). No swatch lies about its colour; saved boards are unchanged.
+5. Nothing else changes: tools, shortcuts, sync, class tabs, cloud save and teacher password work as before; `sync.js` is byte-identical.
 
 ## v5.4 — what is new (realistic instruments, 2026-12-20)
 1. **Compass, ruler and protractor redrawn in a realistic premium metal style** (Rahul chose "Style 1: Realistic" from three style pictures): brushed-silver compass legs with rose-gold collars, knurled hinge crown and grip stem, steel needle and graphite pencil point; clear-acrylic ruler and protractor with brushed-metal band, rose-gold edge trim and engraved markings.
