@@ -1,4 +1,22 @@
-# Geo Board — Geometry Whiteboard v5.8
+# Geo Board — Geometry Whiteboard v5.9
+
+## v5.9 — what is new (Rahul's list, 2026-12-22 evening)
+
+- **Rotate 3D shapes in any direction.** The ⟳ rotate handle now turns
+  a shape on both axes: drag sideways to spin (Y axis), up/down to tilt
+  (X axis), diagonal for both together — full 360° either way, mouse or
+  touch. (Before, the handle changed only one axis; two-axis spin was
+  Shift-drag only.) Students see the same orientation live.
+- **Lines only (no colour) toggle.** A clear labelled **Lines only**
+  button in the selected-shape toolbar: no face colour, all edges
+  visible, hidden edges dashed, no labels — the pure skeleton, closed,
+  half-open or net. Tap again and colours return exactly as they were.
+- **Classes moved into the left dock.** The class tray no longer sits
+  at top-middle eating student phone screen. One **Classes** icon below
+  Text Box in the left dock shows the current class name; tap it for
+  the class list (switch / add / rename / close as before). Students
+  see just that one icon. All dock icons fit on one page with no
+  scrolling, including short landscape phones.
 
 ## v5.8 — what is new (Rahul's device-test list, 2026-12-22)
 1. **Triangular prism replaces rectangular/square prism** in the 3D menu — 2 triangular faces + 3 rectangular faces, opens/closes to its net with labels and dimensions, spins like the other solids. Saved boards with the old prisms still render them.

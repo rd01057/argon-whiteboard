@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Geo Board v5.8 -->
+<!-- Geo Board v5.9 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -788,6 +788,57 @@ body.student-mode #classTabBarWrap { z-index: 31; }
   #contextSubBar { width: 196px; max-width: calc(100vw - 150px); }
 }
 
+
+/* ===== Geo Board v5.9 — rotate both axes, lines-only, class dock icon =====
+   Class tray removed from top-middle (student phones); one Classes icon
+   in the left dock below Text Box opens a popover. All 8 dock icons fit
+   with NO scrolling at any height: buttons share the dock height. */
+.dock-classes .dock-ico { background: #e0e7ff; }
+.dock-classes.active { border-color: #818cf8; box-shadow: 0 6px 18px rgba(129,140,248,0.45); }
+#classDockLabel { max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#classTabBarWrap {
+  position: absolute; left: 96px; bottom: 14px; top: auto; transform: none;
+  z-index: 40; padding: 10px 12px; border-radius: 16px;
+  max-width: min(320px, calc(100vw - 120px)); max-height: calc(100dvh - 28px);
+  overflow-y: auto;
+}
+#classTabBarWrap.class-pop-hidden { display: none; }
+.class-pop-title { font-size: 12px; font-weight: 700; color: #64748b; margin-bottom: 7px; }
+body[data-theme="dark"] .class-pop-title { color: #94a3b8; }
+#classTabBar { overflow: visible; padding: 0; margin: 0; border-top: none; }
+#classTabBarInner { flex-wrap: wrap !important; }
+/* Dock: fixed height from top offset to bottom; 8 buttons flex-share it */
+#bottomDock { overflow: hidden; height: 100%; }
+.dock-btn { flex: 1 1 0; min-height: 0; justify-content: center; }
+.dock-ico { flex-shrink: 1; min-height: 0; }
+body.student-mode #bottomBar { display: flex; }
+body.student-mode #bottomDock { display: flex; }
+body.student-mode .dock-btn.teacher-only { display: none; }
+body.student-mode #contextSubBar { display: none; }
+body.student-mode #bottomDock { height: auto; }
+body.student-mode .dock-btn { flex: none; }
+@media (max-width: 720px) {
+  #classTabBarWrap { left: 76px; bottom: 10px; max-width: calc(100vw - 92px); }
+  body.student-mode #bottomBar { display: flex; }
+}
+/* Short screens / landscape phones: shrink icons, then labels, never scroll */
+@media (max-height: 700px) {
+  #bottomBar { top: 84px; }
+  .dock-ico { width: 28px; height: 28px; font-size: 13px; border-radius: 9px; }
+  .dock-label { font-size: 8.5px; }
+  .dock-btn { padding: 2px 1px; gap: 1px; }
+}
+@media (max-height: 520px) {
+  #bottomBar { top: 64px; bottom: 8px; }
+  .dock-ico { width: 24px; height: 24px; font-size: 12px; border-radius: 8px; }
+  .dock-label { font-size: 7.5px; line-height: 1.05; }
+}
+@media (max-height: 400px) {
+  #bottomBar { top: 8px; bottom: 8px; }
+  .dock-label { display: none; }
+  .dock-ico { width: 26px; height: 26px; }
+  #bottomDock { padding: 4px 5px; }
+}
   </style>
 </head>
 
@@ -934,14 +985,6 @@ body.student-mode #classTabBarWrap { z-index: 31; }
       </div>
     </div>
 
-    <!-- Top-centre: class tabs, always centred (v5.3) -->
-    <div id="classTabBarWrap" class="argon-card">
-      <div id="classTabBar" aria-label="Class tabs">
-        <span class="text-xs font-semibold text-slate-500 flex-shrink-0">Classes:</span>
-        <div id="classTabBarInner" class="flex items-center gap-1.5 flex-wrap"></div>
-      </div>
-    </div>
-
     <!-- Top-right: live pill + icon card -->
     <div id="topRightWrap">
       <div id="topRightRow">
@@ -1003,7 +1046,16 @@ body.student-mode #classTabBarWrap { z-index: 31; }
         <button type="button" data-tab-btn="instruments" class="dock-btn dock-instruments teacher-only " title="Geometry Instruments (I)"><span class="dock-ico">📐</span><span class="dock-label">Instruments</span></button>
         <button type="button" data-tab-btn="3d" class="dock-btn dock-3d teacher-only " title="3D Solids &amp; Nets"><span class="dock-ico">🧊</span><span class="dock-label">3D Solids</span></button>
         <button type="button" data-tab-btn="textbox" class="dock-btn dock-textbox teacher-only " title="Text Box &amp; Symbols (T)"><span class="dock-ico">T</span><span class="dock-label">Text Box</span></button>
+        <button type="button" id="btnClassTabs" class="dock-btn dock-classes" title="Classes (tap to switch)"><span class="dock-ico">🎓</span><span class="dock-label" id="classDockLabel">Classes</span></button>
       </nav>
+      <!-- v5.9: class list popover (was the top-middle tray). Hidden
+           until the dock Classes icon is tapped. -->
+      <div id="classTabBarWrap" class="argon-card class-pop-hidden">
+        <div class="class-pop-title">Classes</div>
+        <div id="classTabBar" aria-label="Class tabs">
+          <div id="classTabBarInner" class="flex items-center gap-1.5 flex-wrap"></div>
+        </div>
+      </div>
       <div id="contextSubBar" class="argon-card subbar-hidden">
         <button type="button" id="btnCollapseSubBar" title="Hide / show the tool options">▾</button>
 

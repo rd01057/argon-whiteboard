@@ -424,6 +424,14 @@
   function renderClassTabs() {
     const bar = document.getElementById('classTabBarInner');
     if (!bar) return;
+    // v5.9: the dock Classes icon shows the current class name, so the
+    // top-middle tray is gone but the active class is still visible.
+    const dockLabel = document.getElementById('classDockLabel');
+    const dockBtn = document.getElementById('btnClassTabs');
+    const activeTab = classTabs.find((t) => t.id === activeClassTabId);
+    if (dockLabel && activeTab) dockLabel.textContent = activeTab.name;
+    if (dockBtn && activeTab) dockBtn.title = 'Classes — now: ' + activeTab.name + ' (tap to switch)';
+
     persistClassTabs(); // v4.1: every tab change (add/rename/close/switch) is persisted per room
     bar.innerHTML = '';
     classTabs.forEach((tab) => {
@@ -539,6 +547,7 @@
       applyBoardState(blankBoardFrom(serializeBoard(), tabId));
     }
     renderClassTabs();
+    closeClassPopover(); // v5.9: free the screen after switching
     loadCloudBoard();
     if (opts && opts.follow) {
       if (window.BoardSync) window.BoardSync.send('request_snapshot', { requesterId: window.BoardSync.clientId });
@@ -5093,18 +5102,27 @@
 
       if (h === 'rotate') {
         if (interaction.category === 'shape3d') {
-          // v4.11: the rotate handle spins the 3D shape around its vertical
-          // axis (azimuth). The angle is accumulated from the PREVIOUS pointer
-          // position, not the drag start — v4.10 measured from the start, so
-          // one drag could only turn it 180° before atan2 wrapped.
-          const curAng = Math.atan2(wy - cy, wx - cx);
-          if (interaction.lastAng === undefined) {
-            interaction.lastAng = Math.atan2(interaction.startWy - cy, interaction.startWx - cx);
-            interaction.accAng = 0;
+          // v5.9: the rotate handle now turns the shape on BOTH axes
+          // (Rahul: "rotate in x axis only... rotate in any direction").
+          // Root cause: the old handle accumulated only the circular
+          // angle around the centre into azimuth, so elevation never
+          // changed; the two-axis spin existed only as Shift-drag, which
+          // touch users cannot do. Now the handle drag maps pointer
+          // movement like a trackball: sideways = azimuth (Y axis),
+          // up/down = elevation (X axis), diagonal = both together.
+          // Screen-pixel deltas accumulate, so one drag can turn a full
+          // 360°+ on either axis; elevation wraps through the poles
+          // (cos/sin projection), no clamp, no flip glitch.
+          if (interaction.lastSx === undefined) {
+            interaction.lastSx = sx;
+            interaction.lastSy = sy;
           }
-          interaction.accAng += angleDelta(interaction.lastAng, curAng);
-          interaction.lastAng = curAng;
-          obj.azimuth = (orig.azimuth || 0) + interaction.accAng;
+          const rdx = sx - interaction.lastSx;
+          const rdy = sy - interaction.lastSy;
+          interaction.lastSx = sx;
+          interaction.lastSy = sy;
+          obj.azimuth = (obj.azimuth || 0) + rdx * 0.01;
+          obj.elevation = (obj.elevation || 0) + rdy * 0.01;
           window.BoardSync.send('shape3d_update', obj, 40);
           requestRender();
           return;
@@ -7749,10 +7767,14 @@ const GeoSolids3D = (function () {
         ctx.stroke();
       }
 
-      // 2) Crisp outer / fold edges only
+      // 2) Crisp outer / fold edges only. v5.9 lines-only: hidden
+      // (back-face) edges are dashed so the skeleton reads clearly;
+      // front edges stay solid. Works closed, half-open and net.
       ctx.globalAlpha = 0.94 * item.alpha;
       ctx.strokeStyle = edgeColor;
       ctx.lineWidth = edgeWidth;
+      if (noFill && !item.isFront) ctx.setLineDash([6, 5]);
+      else ctx.setLineDash([]);
 
       if (item.strokeEdges) {
         ctx.stroke();
@@ -7768,6 +7790,7 @@ const GeoSolids3D = (function () {
         }
       }
 
+      ctx.setLineDash([]);
       // 3) Readable face label
       if (showFaceLabels && item.label && Math.abs(item.nRotZ) > 0.22) {
         var fontSize = (options.faceLabelPx != null) ? options.faceLabelPx
@@ -8151,8 +8174,9 @@ const GeoSolids3D = (function () {
       noFill: !!obj.noFill,
       // Face labels always, except on a selected closed box where the
       // A/B/C vertex labels take their place (less clutter).
-      showFaceLabels: !(isBox && closed && selected),
-      showDimLabels: true,
+      // v5.9: lines-only = skeleton only, no face/dimension labels.
+      showFaceLabels: !obj.noFill && !(isBox && closed && selected),
+      showDimLabels: !obj.noFill,
       faceLabelPx: 12 / zoom,
       dimLabelPx: 13 / zoom,
       dimBoxFill: dark ? '#1e293b' : '#ffffff',
@@ -8228,7 +8252,7 @@ const GeoSolids3D = (function () {
     scheduleCloudSave();
     updateReadouts();
     requestRender();
-    showToast(S3D_KIND_LABELS[kind] + ' added — drag it to move, slider below to open, Shift-drag to spin');
+    showToast(S3D_KIND_LABELS[kind] + ' added — drag to move, slider below to open, drag the ⟳ handle any direction to rotate');
   }
 
   function cloneShape3d(obj) {
@@ -8295,10 +8319,13 @@ const GeoSolids3D = (function () {
         return '<button type="button" data-s3d-fill="' + c + '" title="Fill a face with this colour" style="width:22px;height:22px;border-radius:50%;border:' +
           (armed ? '3px solid #2563eb' : '2px solid #94a3b8') + ';background:' + c + ';cursor:pointer;padding:0;"></button>';
       }).join('') + '</span>';
-    // v4.11: "no colour" — clears every face colour so the shape shows as a
-    // wireframe (edges only). Tapping any colour afterwards fills faces again.
-    html += '<button type="button" data-s3d-nofill title="No colour — show wireframe only" style="width:22px;height:22px;border-radius:50%;border:' +
-      (sel.noFill ? '3px solid #2563eb' : '2px solid #94a3b8') + ';background:#ffffff;color:#dc2626;cursor:pointer;padding:0;font-weight:700;font-size:13px;line-height:1;">✕</button>';
+    // v5.9: clear labelled "Lines only" toggle (Rahul could not find/use
+    // the old tiny ✕, which also erased face colours permanently).
+    // Toggling off restores colours exactly — faceColors are kept.
+    html += '<button type="button" data-s3d-nofill aria-pressed="' + (sel.noFill ? 'true' : 'false') +
+      '" title="Lines only — no colour, see all the edges (tap again for colour)" style="cursor:pointer;padding:3px 9px;border-radius:999px;font-weight:700;border:' +
+      (sel.noFill ? '2px solid #2563eb;background:#2563eb;color:#ffffff' : '2px solid #94a3b8;background:transparent;color:inherit') +
+      ';">' + (sel.noFill ? '✓ Lines only' : 'Lines only') + '</button>';
     if (isBox) html += '<button type="button" id="s3dNetBtn" style="cursor:pointer;">Net</button>';
     html += '<button type="button" id="s3dCloneBtn" style="cursor:pointer;">Clone</button>';
     html += '<button type="button" id="s3dDeleteBtn" style="cursor:pointer;">Delete</button>';
@@ -8329,14 +8356,13 @@ const GeoSolids3D = (function () {
     const noFillBtn = el.querySelector('[data-s3d-nofill]');
     if (noFillBtn) noFillBtn.addEventListener('click', () => {
       pushHistory();
-      sel.noFill = true;
-      sel.faceColors = {};
-      s3dFillColor = null;
+      sel.noFill = !sel.noFill; // v5.9: true toggle; faceColors kept
+      if (sel.noFill) s3dFillColor = null;
       window.BoardSync.send('shape3d_update', sel);
       scheduleCloudSave();
       refreshShape3dControls();
       requestRender();
-      showToast('Colour removed — wireframe only');
+      showToast(sel.noFill ? 'Lines only — no colour' : 'Colour back');
     });
     const sizeStep = (factor) => {
       pushHistory();
@@ -9210,7 +9236,40 @@ const GeoSolids3D = (function () {
     updateCursorStyle();
   }
 
+  // v5.9: class list lives in a popover opened from the single dock
+  // Classes icon (below Text Box). Top-middle tray removed — student
+  // phones get the writing space back.
+  function closeClassPopover() {
+    const wrap = document.getElementById('classTabBarWrap');
+    if (wrap) wrap.classList.add('class-pop-hidden');
+    const btn = document.getElementById('btnClassTabs');
+    if (btn) btn.classList.remove('active');
+  }
+  function toggleClassPopover() {
+    const wrap = document.getElementById('classTabBarWrap');
+    if (!wrap) return;
+    const opening = wrap.classList.contains('class-pop-hidden');
+    wrap.classList.toggle('class-pop-hidden', !opening);
+    const btn = document.getElementById('btnClassTabs');
+    if (btn) btn.classList.toggle('active', opening);
+    if (opening) renderClassTabs();
+  }
+
   function bindToolbarControls() {
+    const btnClassTabs = document.getElementById('btnClassTabs');
+    if (btnClassTabs) {
+      btnClassTabs.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleClassPopover();
+      });
+    }
+    document.addEventListener('pointerdown', (e) => {
+      const wrap = document.getElementById('classTabBarWrap');
+      if (!wrap || wrap.classList.contains('class-pop-hidden')) return;
+      const t = e.target;
+      if (t && t.closest && (t.closest('#classTabBarWrap') || t.closest('#btnClassTabs'))) return;
+      closeClassPopover();
+    });
     // Main tool tabs
     document.querySelectorAll('[data-tab-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
