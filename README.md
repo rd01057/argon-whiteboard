@@ -1,4 +1,11 @@
-# Geo Board — Geometry Whiteboard v5.7
+# Geo Board — Geometry Whiteboard v5.8
+
+## v5.8 — what is new (Rahul's device-test list, 2026-12-22)
+1. **Triangular prism replaces rectangular/square prism** in the 3D menu — 2 triangular faces + 3 rectangular faces, opens/closes to its net with labels and dimensions, spins like the other solids. Saved boards with the old prisms still render them.
+2. **3D shapes drag, resize and select properly** — click a placed solid (also in the 3D tab) to select it, drag its body and it follows the pointer; Shift-drag or the rotate handle spins it. Size −/+ buttons in the floating toolbar plus corner handles resize it; students see size/position live. New shapes deploy slightly offset instead of stacking exactly, and a repeated click (or Alt-click) on overlapping shapes cycles to the one underneath so it can be moved or deleted.
+3. **Open/close no longer shakes past 50%** — the projected centre used to wander and reverse direction mid-open; the drawing is now anchored so the centre stays put through the whole animation.
+4. **Students can use the voice call fully** — no teacher password needed and the mic is no longer locked off for students (Mic button mutes/unmutes for everyone).
+5. Nothing else changes: tools, instruments, lasso, frames, class tabs, sync, cloud save and teacher password work as before; `sync.js` is byte-identical.
 
 ## v5.7 — what is new (new 3D solids engine, 2026-12-22)
 1. **All 8 solids now open and close with a true fold/unfold animation** — cube, cuboid, rectangular prism, square prism, cylinder, cone, sphere and hemisphere. Drag the Open slider under a selected shape; drag the shape itself to spin/tilt it closed, half-open or fully open. Students see the same state live.

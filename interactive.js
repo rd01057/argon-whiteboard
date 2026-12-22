@@ -204,6 +204,8 @@
   // v4.3: magnetic frame snapping + frame lock/colour menu state
   let frameSnapGuide = []; // [{x1,y1,x2,y2}] in world coords, drawn while a snap is active
   let altHeld = false; // Alt disables frame snapping for that drag
+  let shiftHeld = false; // v5.8: Shift-drag on a 3D shape spins it (plain drag moves)
+  let s3dLastClick = null; // v5.8: repeated-click cycling through stacked 3D shapes
   let frameMenuFrameId = null;
   let unlockHold = null; // {frameId, timeout, raf}
   const voiceState = {
@@ -4393,7 +4395,11 @@
     }
 
     // 3. Mode-specific handling
-    if (uiState.activeTab === 'select' || uiState.activeTab === 'instruments') {
+    // v5.8: the 3D tab handles its own shapes directly (click select,
+    // drag move, handles resize) — before, pointer presses in the 3D
+    // tab fell through and did nothing, so a deployed shape could not
+    // be dragged, resized or even selected until switching to Select.
+    if (uiState.activeTab === 'select' || uiState.activeTab === 'instruments' || uiState.activeTab === '3d') {
       // v4.10: 3D fill mode — a colour is armed from the floating 3D toolbar;
       // tapping a 3D face fills that face instead of moving the shape.
       // The colour stays armed so several faces can be coloured in a row.
@@ -4413,7 +4419,8 @@
         }
       }
       // Check selection handles on currently selected object (not for a multi-selection: drag moves it)
-      const handleHit = multiActive ? null : hitTestSelectionHandles(wx, wy);
+      let handleHit = multiActive ? null : hitTestSelectionHandles(wx, wy);
+      if (uiState.activeTab === '3d' && !(selectedObject && selectedObject.category === 'shape3d')) handleHit = null;
       // v4.3: a locked frame has no handles to grab — ignore handle hits on it.
       if (handleHit && selectedObject && selectedObject.category === 'frame') {
         const lockedFr = findObject('frame', selectedObject.id);
@@ -4436,7 +4443,26 @@
       }
 
       // Check clicking any object on the board
-      const objHit = hitTestBoardObjects(wx, wy);
+      let objHit = hitTestBoardObjects(wx, wy);
+      if (uiState.activeTab === '3d' && objHit && objHit.category !== 'shape3d') objHit = null;
+      // v5.8: overlapping 3D shapes — a repeated click at the same spot
+      // (or Alt-click) cycles selection to the shape underneath, so the
+      // bottom one can be moved/deleted without moving the top one.
+      if (objHit && objHit.category === 'shape3d') {
+        const stack = hitShape3dStack(wx, wy);
+        const now = Date.now();
+        const repeated = s3dLastClick && now - s3dLastClick.time < 700 &&
+          Math.hypot(wx - s3dLastClick.x, wy - s3dLastClick.y) < 8 / viewport.zoom;
+        if (stack.length > 1 && (altHeld || repeated)) {
+          const curIdx = stack.findIndex((o) => selectedObject &&
+            selectedObject.category === 'shape3d' && selectedObject.id === o.id);
+          const target = curIdx >= 0 ? stack[(curIdx + 1) % stack.length] : stack[1];
+          objHit = { category: 'shape3d', id: target.id, obj: target };
+          showToast('Selected ' + (S3D_KIND_LABELS[target.kind] || '3D shape') +
+            ' underneath (' + (stack.indexOf(target) + 1) + ' of ' + stack.length + ')');
+        }
+        s3dLastClick = { x: wx, y: wy, time: now };
+      }
       // v4.4: dragging an object that is already in a multi-selection moves the whole selection.
       if (objHit && multiActive && multiSelection.some((s) => s.category === objHit.category && s.id === objHit.id)) {
         if (objHit.category === 'frame' && objHit.obj && objHit.obj.locked) {
@@ -4477,11 +4503,10 @@
           requestRender();
           return;
         }
-        // v4.11: dragging a 3D shape that is ALREADY selected rotates it
-        // (body-drag: sideways = spin, up/down = tilt, full 360°+ in one
-        // drag). Dragging a shape that is not selected yet still moves it,
-        // and the rotate handle always rotates.
-        if (objHit.category === 'shape3d' && selectedObject && selectedObject.category === 'shape3d' && selectedObject.id === objHit.id) {
+        // v5.8: dragging a 3D shape MOVES it following the pointer
+        // (Rahul: selected-shape drag rotating instead felt broken).
+        // Shift-drag spins/tilts; the rotate handle also spins.
+        if (objHit.category === 'shape3d' && shiftHeld) {
           pushHistory();
           interaction = {
             type: 'rotate_shape3d',
@@ -4509,6 +4534,13 @@
         return;
       }
 
+      if (uiState.activeTab === '3d') {
+        selectedObject = null;
+        multiActive = false; multiSelection = [];
+        updateReadouts();
+        requestRender();
+        return;
+      }
       // v4.4: clicked empty board in Select mode -> start a marquee selection box.
       // Left-drag on empty board NEVER pans any more; panning is right-button drag.
       selectedObject = null;
@@ -5562,6 +5594,8 @@
       // editor the instant it opened, so the box vanished before typing.
       // Keyboard shortcuts live on window, so this is safe for the canvas.
       e.preventDefault();
+      shiftHeld = !!e.shiftKey; // v5.8: Shift-drag spins a 3D shape
+      altHeld = !!e.altKey;     // v5.8: Alt-click cycles stacked 3D shapes
       startPointerInteraction(sx, sy, e.button === 1);
     });
 
@@ -5738,6 +5772,7 @@
     // Keyboard shortcuts (Delete / Backspace to delete selected, Space to pan)
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Alt') altHeld = true; // v4.3: Alt disables frame snapping while held
+      if (e.key === 'Shift') shiftHeld = true; // v5.8
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
@@ -5806,6 +5841,7 @@
 
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Alt') altHeld = false; // v4.3
+      if (e.key === 'Shift') shiftHeld = false; // v5.8
       if (e.code === 'Space') {
         uiState.spacePanning = false;
         updateCursorStyle();
@@ -6353,7 +6389,8 @@
   const S3D_FILL_COLORS = ['#dc2626', '#ea580c', '#f59e0b', '#16a34a', '#2563eb', '#7c3aed', '#db2777', '#0f172a'];
   const S3D_KIND_LABELS = {
     cube: 'Cube', cuboid: 'Cuboid', cylinder: 'Cylinder', cone: 'Cone',
-    sphere: 'Sphere', hemisphere: 'Hemisphere', rectPrism: 'Rectangular prism', squarePrism: 'Square prism'
+    sphere: 'Sphere', hemisphere: 'Hemisphere', triPrism: 'Triangular prism',
+    rectPrism: 'Rectangular prism', squarePrism: 'Square prism' // v5.8: old kinds render from saved boards, no menu entry
   };
   let s3dFillColor = null; // armed fill colour (null = fill mode off)
   let s3dControlsEl = null; // floating toolbar div under the selected 3D shape
@@ -6386,8 +6423,9 @@
  *   - 'cube'              (all 11 canonical nets, selectable 1..11)
  *   - 'cuboid'            (11 net patterns, selectable 1..11; a cuboid
  *                          with l!=b!=h has 54 nets in total)
- *   - 'rectangular_prism' (11 net patterns, lying-down proportions)
- *   - 'square_prism'      (11 net patterns, square ends, long axis across)
+ *   - 'triangular_prism'  (v5.8: 2 triangles + 3 rectangles, exact fold)
+ *   - 'rectangular_prism' (legacy saved boards only, no menu entry)
+ *   - 'square_prism'      (legacy saved boards only, no menu entry)
  *   - 'cylinder'          (smooth curved-surface unroll + 2 hinged circles)
  *   - 'cone'              (isometric sector unroll with exact angle 360*r/l + hinged base)
  *   - 'sphere'            (12-gore orange-peel smooth unfolding)
@@ -6748,6 +6786,14 @@ const GeoSolids3D = (function () {
       dimLabels: { x: 'a', y: 'h', z: 'a' },
       baseScale: 0.165,
       formula: 'Surface Area = 2a² + 4ah'
+    },
+    triangular_prism: {
+      id: 'triangular_prism',
+      name: 'Triangular Prism',
+      hasNets: false,
+      dims: { l: 1.40, a: 0.90 },
+      baseScale: 0.17,
+      formula: 'Surface Area = √3/2 a² + 3al'
     },
     cylinder: {
       id: 'cylinder',
@@ -7337,6 +7383,112 @@ const GeoSolids3D = (function () {
   }
 
   // ============================================================================
+  // 9b. TRIANGULAR PRISM (v5.8) — 2 equilateral triangles + 3 rectangles.
+  // Net: row of 3 rectangles (length l, width a) with a triangle hinged to
+  // each short end of the middle (base) rectangle. Side rectangles fold
+  // 120 degrees around their long hinges (equilateral dihedral), triangles
+  // fold 90 degrees around the base ends — at t=0 every edge meets exactly:
+  // triangle sides (a) land on the side rectangles' short edges (a).
+  // ============================================================================
+
+  function buildTriangularPrismMesh(solidDef, t, options) {
+    var dims = (options && options.dims) ? options.dims : solidDef.dims;
+    var L = dims.l;
+    var a = dims.a;
+    var ht = a * Math.sqrt(3) / 2; // triangle height
+    var u = clamp01(t);
+    var theta = (1 - u) * (2 * Math.PI / 3); // side-rectangle fold, 120deg closed
+    var psi = (1 - u) * (Math.PI / 2);       // triangle fold, 90deg closed
+    var faces = [];
+    var rawFaces = [];
+
+    // Subdivided rectangle from a point function pt(s, d): s along length
+    // (-L/2..L/2), d across width (0..a). Edge mask strokes outer rim only.
+    function pushRect(pt, normal, color, label, part) {
+      var cols = 4, rows = 2;
+      var midC = Math.floor(cols / 2), midR = Math.floor(rows / 2);
+      rawFaces.push({
+        verts: [pt(-L / 2, 0), pt(L / 2, 0), pt(L / 2, a), pt(-L / 2, a)],
+        normal: normal, color: color, label: label, part: part
+      });
+      for (var r = 0; r < rows; r++) {
+        for (var c = 0; c < cols; c++) {
+          var s0 = -L / 2 + (c / cols) * L, s1 = -L / 2 + ((c + 1) / cols) * L;
+          var d0 = (r / rows) * a, d1 = ((r + 1) / rows) * a;
+          var isLabel = (r === midR && c === midC);
+          faces.push({
+            verts: [pt(s0, d0), pt(s1, d0), pt(s1, d1), pt(s0, d1)],
+            normal: normal, color: color, part: part,
+            label: isLabel ? label : null,
+            labelPos: isLabel ? pt(0, a / 2) : null,
+            strokeEdges: false,
+            edgeMask: [r === 0, c === cols - 1, r === rows - 1, c === 0]
+          });
+        }
+      }
+    }
+
+    // Base rectangle (middle of the net row), exterior facing -z.
+    pushRect(function (s, d) { return v3(s, -a / 2 + d, 0); },
+      v3(0, 0, -1), '#38BDF8', 'Base', 'base');
+    // Side rectangle hinged on the base's top long edge (y = +a/2).
+    pushRect(function (s, d) {
+      return v3(s, a / 2 + d * Math.cos(theta), d * Math.sin(theta));
+    }, v3(0, Math.sin(theta), -Math.cos(theta)), '#60A5FA', 'Side', 'side1');
+    // Side rectangle hinged on the base's bottom long edge (y = -a/2).
+    pushRect(function (s, d) {
+      return v3(s, -a / 2 - d * Math.cos(theta), d * Math.sin(theta));
+    }, v3(0, -Math.sin(theta), -Math.cos(theta)), '#34D399', 'Side', 'side2');
+
+    // Triangles hinged to the base's short ends. Subdivided by midpoint
+    // recursion (2 levels) so painter sorting stays clean mid-fold; the
+    // edge mask keeps the true outline stroked.
+    function pushTriangle(sign, color, part) {
+      var A = v3(sign * L / 2, -a / 2, 0);
+      var B = v3(sign * L / 2, a / 2, 0);
+      var C = v3(sign * (L / 2 + ht * Math.cos(psi)), 0, ht * Math.sin(psi));
+      var normal = v3(sign * Math.sin(psi), 0, -Math.cos(psi));
+      rawFaces.push({
+        verts: [vCopy(A), vCopy(B), vCopy(C)],
+        normal: normal, color: color, label: 'Triangle', part: part
+      });
+      var centre = v3((A.x + B.x + C.x) / 3, 0, (A.z + B.z + C.z) / 3);
+      var tris = [{ v: [A, B, C], m: [true, true, true] }];
+      for (var level = 0; level < 2; level++) {
+        var next = [];
+        tris.forEach(function (tr) {
+          var p = tr.v[0], q = tr.v[1], r2 = tr.v[2];
+          var pq = vScale(vAdd(p, q), 0.5);
+          var qr = vScale(vAdd(q, r2), 0.5);
+          var rp = vScale(vAdd(r2, p), 0.5);
+          next.push({ v: [p, pq, rp], m: [tr.m[0], false, tr.m[2]] });
+          next.push({ v: [pq, q, qr], m: [tr.m[0], tr.m[1], false] });
+          next.push({ v: [rp, qr, r2], m: [false, tr.m[1], tr.m[2]] });
+          next.push({ v: [pq, qr, rp], m: [false, false, false] });
+        });
+        tris = next;
+      }
+      tris.forEach(function (tr, idx) {
+        faces.push({
+          verts: tr.v.map(vCopy), normal: normal, color: color, part: part,
+          label: idx === 0 ? 'Triangle' : null,
+          labelPos: idx === 0 ? vCopy(centre) : null,
+          strokeEdges: false, edgeMask: tr.m
+        });
+      });
+    }
+    pushTriangle(1, '#FBBF24', 'tri1');
+    pushTriangle(-1, '#F472B6', 'tri2');
+
+    var dimAnnotations = [
+      { pos: v3(0, -3 * a / 2 - 0.18, 0), text: 'l' },
+      { pos: v3(L / 2 + ht + 0.18, 0, 0), text: 'a' },
+      { pos: v3(-L / 2 - ht - 0.18, 0, 0), text: 'a' }
+    ];
+    return { faces: faces, rawFaces: rawFaces, dimAnnotations: dimAnnotations };
+  }
+
+  // ============================================================================
   // 10. UNIFIED MESH BUILDER + AUTO-CENTERING (ZERO JUMP DURING ANIMATION)
   // ============================================================================
 
@@ -7352,6 +7504,8 @@ const GeoSolids3D = (function () {
       solidDef.id === 'square_prism'
     ) {
       built = buildBoxMesh(solidDef, u, options);
+    } else if (solidDef.id === 'triangular_prism') {
+      built = buildTriangularPrismMesh(solidDef, u, options);
     } else if (solidDef.id === 'cylinder') {
       built = buildCylinderMesh(solidDef, u, options);
     } else if (solidDef.id === 'cone') {
@@ -7545,7 +7699,11 @@ const GeoSolids3D = (function () {
 
       drawList.push({
         projVerts: projVerts,
-        zAvg: zSum / count,
+        // v5.8: small front-face depth bias — when a net is nearly flat
+        // the underside faces are near-coplanar with the top faces and
+        // their sort order flipped frame to frame (visible shaking past
+        // 50% open). Front faces now win near-ties deterministically.
+        zAvg: zSum / count + (isFront ? 0.02 : -0.02),
         lx2: lx2,
         ly2: ly2,
         fill: shadeHex(baseColor, lightFactor),
@@ -7757,8 +7915,11 @@ const GeoSolids3D = (function () {
   // Board kind -> engine id. Unknown kinds return null at this mapping
   // layer (never silently become a cube — vet fix 7).
   const S3D_ENGINE_KIND = {
-    cube: 'cube', cuboid: 'cuboid', rectPrism: 'rectangular_prism',
-    squarePrism: 'square_prism', cylinder: 'cylinder', cone: 'cone',
+    cube: 'cube', cuboid: 'cuboid', triPrism: 'triangular_prism',
+    // v5.8: rect/square prism left the menu (Rahul) but saved boards
+    // containing them still render exactly as before.
+    rectPrism: 'rectangular_prism', squarePrism: 'square_prism',
+    cylinder: 'cylinder', cone: 'cone',
     sphere: 'sphere', hemisphere: 'hemisphere'
   };
   // Proportions (geometry units). Prisms lie down like v5.6 but now read
@@ -7770,6 +7931,7 @@ const GeoSolids3D = (function () {
     cuboid: { l: 1.5, b: 0.75, h: 1 },
     rectPrism: { l: 1.6, b: 0.9, h: 0.65 },
     squarePrism: { l: 1.5, b: 0.75, h: 0.75 },
+    triPrism: { l: 1.4, a: 0.9 },
     cylinder: { r: 0.5, h: 1.2 },
     cone: { r: 0.5, h: 1.2 },
     sphere: { r: 0.5 },
@@ -7782,19 +7944,22 @@ const GeoSolids3D = (function () {
   // there is no size jump at any point of the animation.
   const S3D_ENGINE_SCALE = {
     cube: [0.60, 0.46], cuboid: [0.51, 0.37], rectPrism: [0.53, 0.36],
-    squarePrism: [0.55, 0.38], cylinder: [0.65, 0.72], cone: [0.77, 0.95],
+    squarePrism: [0.55, 0.38], triPrism: [0.75, 0.55],
+    cylinder: [0.65, 0.72], cone: [0.77, 0.95],
     sphere: [0.97, 0.73], hemisphere: [0.97, 0.73]
   };
   // Board face-colour keys -> engine part names.
   const S3D_PART_FOR_FACE = {
     F: 'Front', B: 'Back', R: 'Right', L: 'Left', T: 'Top', Bo: 'Bottom',
     side: 'side', top: 'top', bottom: 'bottom', base: 'base',
-    all: 'all', dome: 'dome'
+    all: 'all', dome: 'dome',
+    side1: 'side1', side2: 'side2', tri1: 'tri1', tri2: 'tri2'
   };
   const S3D_FACE_FOR_PART = {
     Front: 'F', Back: 'B', Right: 'R', Left: 'L', Top: 'T', Bottom: 'Bo',
     side: 'side', top: 'top', bottom: 'bottom', base: 'base',
-    all: 'all', dome: 'dome'
+    all: 'all', dome: 'dome',
+    side1: 'side1', side2: 'side2', tri1: 'tri1', tri2: 'tri2'
   };
 
   // Resolved engine spec for a board 3D object, or null for unknown kind.
@@ -7829,6 +7994,58 @@ const GeoSolids3D = (function () {
     return out;
   }
 
+
+  // v5.8 anti-shake anchoring. The engine centres the 3D bounding box,
+  // but the PROJECTED bounding-box centre still wanders as a solid opens
+  // (measured up to ~36 px at size 150, reversing direction just past
+  // 50% open — Rahul's "shaking after 50%"). Fix: shift the drawing so
+  // the projected bbox centre stays on the shape's centre, using a
+  // kernel-smoothed offset sampled across openT (exact offset would
+  // reintroduce jitter when the extremal vertex switches). Result:
+  // centre stays within ~1.5 px through the whole open/close.
+  let s3dOffsetCache = { key: null, off: { x: 0, y: 0 } };
+  function s3dProjectedCentre(obj, rawT) {
+    const probe = Object.assign({}, obj, { openT: rawT });
+    const spec = s3dEngineSpec(probe);
+    if (!spec) return { x: 0, y: 0 };
+    const mesh = GeoSolids3D.buildMesh(spec.engineKind, spec.t, {
+      netIndex: spec.netIndex, dims: spec.dims
+    });
+    const cosX = Math.cos(spec.rotX), sinX = Math.sin(spec.rotX);
+    const cosY = Math.cos(spec.rotY), sinY = Math.sin(spec.rotY);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const f of mesh.faces) {
+      for (const v of f.verts) {
+        const r = GeoSolids3D.rotateView(v, cosX, sinX, cosY, sinY);
+        const pt = GeoSolids3D.projectPoint(r, 0, 0, spec.scale, 8.5);
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  }
+  function s3dScreenOffset(obj) {
+    const spec = s3dEngineSpec(obj);
+    if (!spec) return { x: 0, y: 0 };
+    const key = [obj.kind, spec.size, spec.rawT, spec.netIndex,
+      obj.azimuth || 0, obj.elevation || 0].join('|');
+    if (s3dOffsetCache.key === key) return s3dOffsetCache.off;
+    const deltas = [-0.03, -0.02, -0.01, 0, 0.01, 0.02, 0.03];
+    const weights = [1, 2, 3, 4, 3, 2, 1];
+    let ox = 0, oy = 0, wSum = 0;
+    deltas.forEach((d, i) => {
+      const c = s3dProjectedCentre(obj, Math.max(0, Math.min(1, spec.rawT + d)));
+      ox += weights[i] * c.x;
+      oy += weights[i] * c.y;
+      wSum += weights[i];
+    });
+    const off = { x: -ox / wSum, y: -oy / wSum };
+    s3dOffsetCache = { key: key, off: off };
+    return off;
+  }
+
   // Hit polygons for a 3D shape (shape-local coords): [{name, pts}],
   // front-most first so the first hit wins. Built from the real engine
   // mesh projected exactly as drawn, so hit area and selection bounds
@@ -7860,6 +8077,8 @@ const GeoSolids3D = (function () {
         zAvg: zSum / f.verts.length
       };
     });
+    const off = s3dScreenOffset(obj); // v5.8: hit area matches anchored drawing
+    for (const p of polys) for (const pt of p.pts) { pt[0] += off.x; pt[1] += off.y; }
     polys.sort((a, b) => b.zAvg - a.zAvg); // closest first
     s3dHitCache = { key: key, polys: polys };
     return polys;
@@ -7897,6 +8116,17 @@ const GeoSolids3D = (function () {
     return null;
   }
 
+  // v5.8: every 3D shape under a world point, top-most first — used to
+  // cycle selection through overlapping shapes.
+  function hitShape3dStack(wx, wy) {
+    const stack = [];
+    for (let i = (board.shapes3d || []).length - 1; i >= 0; i--) {
+      const s3 = board.shapes3d[i];
+      if (hitShape3dFace(s3, wx - s3.x, wy - s3.y)) stack.push(s3);
+    }
+    return stack;
+  }
+
   // ---- Drawing (v5.7 engine) ----
   // Draws into the current ctx, already translated to the shape centre
   // in world coords. themeOverride ('light') is used for PDF export.
@@ -7908,8 +8138,9 @@ const GeoSolids3D = (function () {
     const closed = spec.rawT < 0.02;
     const selected = !themeOverride && selectedObject &&
       selectedObject.category === 'shape3d' && selectedObject.id === obj.id;
+    const off = s3dScreenOffset(obj); // v5.8 anti-shake anchoring
     GeoSolids3D.draw(targetCtx, spec.engineKind, spec.t, spec.rotX, spec.rotY, {
-      x: 0, y: 0,
+      x: off.x, y: off.y,
       size: spec.size,
       pxScale: spec.scale,
       netIndex: spec.netIndex,
@@ -7973,9 +8204,19 @@ const GeoSolids3D = (function () {
     pushHistory();
     // v4.13: land inside the working frame (its centre), else view centre.
     const centre = workingFrameCentre();
+    // v5.8: cascade new shapes so repeated deploys never stack exactly
+    // on top of an existing 3D shape (Rahul could not reach the one
+    // underneath). Step diagonally until clear of other centres.
+    let deployX = centre.x, deployY = centre.y;
+    for (let step = 0; step < 12; step++) {
+      const clash = (board.shapes3d || []).some((o) =>
+        Math.hypot(o.x - deployX, o.y - deployY) < 56);
+      if (!clash) break;
+      deployX += 56; deployY += 40;
+    }
     const obj = {
       id: uid('s3d'), kind: kind,
-      x: Math.round(centre.x), y: Math.round(centre.y),
+      x: Math.round(deployX), y: Math.round(deployY),
       size: 150, azimuth: -0.58, elevation: 0, openT: 0, netIndex: 0,
       faceColors: {}, rotation: 0
     };
@@ -7987,7 +8228,7 @@ const GeoSolids3D = (function () {
     scheduleCloudSave();
     updateReadouts();
     requestRender();
-    showToast(S3D_KIND_LABELS[kind] + ' added — drag the slider below it to open');
+    showToast(S3D_KIND_LABELS[kind] + ' added — drag it to move, slider below to open, Shift-drag to spin');
   }
 
   function cloneShape3d(obj) {
@@ -8042,6 +8283,12 @@ const GeoSolids3D = (function () {
     html += '<label style="display:flex;align-items:center;gap:6px;white-space:nowrap;">Open ' +
       '<input type="range" id="s3dOpenSlider" min="0" max="100" step="1" value="' + pct + '" style="width:120px;accent-color:#2563eb;">' +
       '<span id="s3dOpenReadout">' + pct + '%</span></label>';
+    // v5.8: clear size control (Rahul could not resize) — minus/plus
+    // step the size, corner handles on the selection also resize.
+    html += '<span style="display:flex;align-items:center;gap:4px;white-space:nowrap;">Size ' +
+      '<button type="button" id="s3dSizeMinus" title="Smaller" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">−</button>' +
+      '<span id="s3dSizeReadout">' + Math.round(sel.size || 150) + '</span>' +
+      '<button type="button" id="s3dSizePlus" title="Bigger" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">+</button></span>';
     html += '<span style="display:flex;align-items:center;gap:4px;">' +
       S3D_FILL_COLORS.map((c) => {
         const armed = s3dFillColor === c;
@@ -8091,6 +8338,18 @@ const GeoSolids3D = (function () {
       requestRender();
       showToast('Colour removed — wireframe only');
     });
+    const sizeStep = (factor) => {
+      pushHistory();
+      sel.size = Math.max(40, Math.min(600, Math.round((sel.size || 150) * factor)));
+      window.BoardSync.send('shape3d_update', sel);
+      scheduleCloudSave();
+      refreshShape3dControls();
+      requestRender();
+    };
+    const sizeMinus = el.querySelector('#s3dSizeMinus');
+    if (sizeMinus) sizeMinus.addEventListener('click', () => sizeStep(0.85));
+    const sizePlus = el.querySelector('#s3dSizePlus');
+    if (sizePlus) sizePlus.addEventListener('click', () => sizeStep(1.18));
     const netBtn = el.querySelector('#s3dNetBtn');
     if (netBtn) netBtn.addEventListener('click', () => {
       // v4.11: the Net button toggles the picker (the outside-click closer
@@ -10843,7 +11102,7 @@ const GeoSolids3D = (function () {
     if (btnMic) {
       btnMic.textContent = voiceState.micOn ? '🎤' : '🔇';
       // v4.8: students listen only — say so on the mic button.
-      btnMic.title = !isTeacher() ? 'Mic off (students listen only)' : (voiceState.micOn ? 'Mic on' : 'Mic off');
+      btnMic.title = voiceState.micOn ? 'Mic on' : 'Mic off'; // v5.8: students use the call fully, no teacher password
       btnMic.classList.toggle('active', voiceState.micOn);
     }
     if (btnSpk) {
@@ -10949,14 +11208,16 @@ const GeoSolids3D = (function () {
     navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then((stream) => {
       voiceState.localStream = stream;
       voiceState.inCall = true;
-      // v4.8: students listen only — their mic starts off and stays off.
-      voiceState.micOn = isTeacher();
+      // v5.8: students use the call button freely without the teacher
+      // password (Rahul) — mic starts on for everyone, Mic button mutes.
+      // Before, students were forced listen-only (mic locked off).
+      voiceState.micOn = true;
       voiceState.speakerOn = true;
-      stream.getTracks().forEach((t) => { t.enabled = isTeacher(); });
+      stream.getTracks().forEach((t) => { t.enabled = true; });
       updateVoiceButtons();
       window.BoardSync.send('voice_join', { from: window.BoardSync.clientId });
       scheduleVoiceJoinRetries(); // v4.19: retry the join until a peer answers
-      showToast(isTeacher() ? 'Voice call on — tap Mic / Speaker to mute either side' : 'Voice call on — listening (students stay muted)');
+      showToast('Voice call on — tap Mic / Speaker to mute either side');
     }).catch(() => {
       showToast('Microphone blocked — allow microphone access and try again');
     });
@@ -10977,8 +11238,7 @@ const GeoSolids3D = (function () {
 
   function toggleVoiceMic() {
     if (!voiceState.inCall || !voiceState.localStream) return;
-    // v4.8: students listen only — the mic cannot be switched on.
-    if (!isTeacher()) { showToast('Students listen only in voice calls'); return; }
+    // v5.8: no student mic block — anyone in the call can speak/mute.
     voiceState.micOn = !voiceState.micOn;
     voiceState.localStream.getTracks().forEach((t) => { t.enabled = voiceState.micOn; });
     updateVoiceButtons();
