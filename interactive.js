@@ -6364,194 +6364,1505 @@
   let textSizeHistoryPushed = false; // v4.13: one undo step per size gesture
   let s3dNetPickerEl = null; // net picker panel div
 
-  function ellipsePoly(cx, cy, rx, ry, n) {
-    const pts = [];
-    const count = n || 20;
-    for (let i = 0; i < count; i++) {
-      const a = (Math.PI * 2 * i) / count;
-      pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
-    }
-    return pts;
+  // ---------------------------------------------------------
+  // v5.7 3D ENGINE (GeoSolids3D) — vetted other-AI fold/unfold engine
+  // with integration fixes; see FIXES.md. ONLY 3D shapes use this.
+  // Board state is unchanged: {kind, x, y, size, azimuth, elevation,
+  // openT, netIndex (0-based), faceColors, noFill} syncs exactly as
+  // before via shape3d_update — no protocol change.
+  // @geo-solids-3d-start
+/**
+ * GeoSolids3D — Self-Contained Pure Canvas 2D 3D Solid Fold/Unfold Engine
+ * =======================================================================
+ * Designed for "Geo Board" online geometry teaching whiteboard.
+ * v5.7 integration fixes (2026-12-22, after vetting): sphere/hemisphere
+ * gore chord width (closed radius exact), back-face fade instead of cull
+ * pop, theme-aware edges/labels, user face-colour overrides + wireframe
+ * (noFill), hidden dashed edges + vertex labels for boxes, exact cone
+ * sector label, prism proportions/labels, per-part tags for hit testing.
+ * Zero external dependencies, zero build step, smooth on low-end mobile devices.
+ *
+ * Supported Solids:
+ *   - 'cube'              (all 11 canonical nets, selectable 1..11)
+ *   - 'cuboid'            (11 net patterns, selectable 1..11; a cuboid
+ *                          with l!=b!=h has 54 nets in total)
+ *   - 'rectangular_prism' (11 net patterns, lying-down proportions)
+ *   - 'square_prism'      (11 net patterns, square ends, long axis across)
+ *   - 'cylinder'          (smooth curved-surface unroll + 2 hinged circles)
+ *   - 'cone'              (isometric sector unroll with exact angle 360*r/l + hinged base)
+ *   - 'sphere'            (12-gore orange-peel smooth unfolding)
+ *   - 'hemisphere'        (12-gore dome unfolding + hinged flat circular base)
+ *
+ * Public API (attached to window.GeoSolids3D and exported if module.exports exists):
+ *   GeoSolids3D.SOLIDS              — metadata for all 8 solids
+ *   GeoSolids3D.NETS                — all 11 canonical cube/cuboid net definitions
+ *   GeoSolids3D.easeInOutCubic(t)   — smooth easing helper
+ *   GeoSolids3D.buildMesh(shape, t, options) — returns 3D faces + dimension segments
+ *   GeoSolids3D.draw(ctx, shape, t, rotationX, rotationY, options) — main Canvas 2D renderer
+ */
+const GeoSolids3D = (function () {
+  'use strict';
+
+  // ============================================================================
+  // 1. VECTOR & 4x4 MATRIX MATH
+  // ============================================================================
+
+  function v3(x, y, z) {
+    return { x: x, y: y, z: z };
   }
 
-  function s3dBoxPolys(obj) {
-    const dims = S3D.dimsFor(obj.kind, obj.size);
-    const faces = S3D.boxFaces(dims.hl, dims.hh, dims.hw);
-    const net = S3D.netCells(faces, obj.netIndex || 0);
-    return S3D.boxFacePolygons(faces, net, obj.azimuth || 0, obj.openT || 0, obj.elevation || 0);
+  function vCopy(p) {
+    return { x: p.x, y: p.y, z: p.z };
   }
 
-  // Cylinder geometry at the current openT (shape-local coords, y down on screen).
-  function s3dCylGeom(obj) {
-    const dims = S3D.dimsFor('cylinder', obj.size);
-    const r = dims.r, h = dims.h;
-    const t = S3D.smooth(obj.openT || 0);
-    // v4.14: the bottom circle moves FIRST (video: it is already a full
-    // face-on circle below the sheet at ~25% open, while the top is still
-    // a shallow ellipse). Its travel + flip run on a faster easing so it
-    // is fully out and face-on by ~40% open.
-    const tb = S3D.smooth(Math.min(1, (obj.openT || 0) * 2.5));
-    const RX = r * S3D_RX, RY = r * S3D_RY;
-    const w = S3D.lerp(RX * 2, Math.PI * 2 * r, t);
-    const topY = S3D.lerp(-h / 2, -h / 2 - r, t);
-    const botY = S3D.lerp(h / 2, h / 2 + r, tb);
-    const eRx = S3D.lerp(RX, r, t);
-    const eRy = S3D.lerp(RY, r, t);
-    const eRxB = S3D.lerp(RX, r, tb);
-    const eRyB = S3D.lerp(RY, r, tb);
-    // v4.14: front slit — 0 when closed and when fully open (so both
-    // endpoints are identical to before), widest mid-open. The sheet
-    // peels open at the front centre instead of just getting wider.
-    const slit = 3 * RX * t * (1 - t);
-    // v4.15: the sheet is a rectangle — its top and bottom edges are the
-    // FIXED lines y = -h/2 and y = +h/2. (v4.14 drew the side only from
-    // topY to botY and never stroked the top/bottom edges, so the open
-    // cylinder showed two bare vertical lines instead of a rectangle
-    // with two circles.) Each edge is split into segments that stop
-    // where the travelling circle crosses that line, so the edge never
-    // cuts through a face: at t = 0 the circles sit ON the lines and the
-    // segments are empty (the closed cylinder is unchanged); at t = 1
-    // the circles are tangent and the two segments meet into one edge.
-    function edgeSegs(cy, eRxC, eRyC, lineY) {
-      const dy = Math.abs(lineY - cy);
-      if (dy >= eRyC) return [[-w / 2, w / 2]];
-      const xi = eRxC * Math.sqrt(1 - (dy / eRyC) * (dy / eRyC));
-      const segs = [];
-      if (-w / 2 < -xi) segs.push([-w / 2, -xi]);
-      if (xi < w / 2) segs.push([xi, w / 2]);
-      return segs;
+  function vAdd(a, b) {
+    return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+  }
+
+  function vScale(a, s) {
+    return { x: a.x * s, y: a.y * s, z: a.z * s };
+  }
+
+  function vDot(a, b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+  }
+
+  function vNorm(a) {
+    var len = Math.hypot(a.x, a.y, a.z) || 1;
+    return { x: a.x / len, y: a.y / len, z: a.z / len };
+  }
+
+  function matIdentity() {
+    return [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1
+    ];
+  }
+
+  function matMul(a, b) {
+    var out = new Array(16);
+    for (var r = 0; r < 4; r++) {
+      var r4 = r * 4;
+      for (var c = 0; c < 4; c++) {
+        out[r4 + c] =
+          a[r4 + 0] * b[0 + c] +
+          a[r4 + 1] * b[4 + c] +
+          a[r4 + 2] * b[8 + c] +
+          a[r4 + 3] * b[12 + c];
+      }
     }
-    // v4.15: the slit edges are cut edges of the SHEET, so they run only
-    // where the sheet shows between the two faces — never across a face.
-    // (v4.14 ran them the full topY..botY, so they crossed both circles.)
-    const halfSlit = slit / 2;
-    let slitY0 = null, slitY1 = null;
-    if (slit > 0.5) {
-      const yT = topY + eRy * Math.sqrt(Math.max(0, 1 - (halfSlit / eRx) * (halfSlit / eRx)));
-      const yB = botY - eRyB * Math.sqrt(Math.max(0, 1 - (halfSlit / eRxB) * (halfSlit / eRxB)));
-      slitY0 = Math.max(-h / 2, yT);
-      slitY1 = Math.min(h / 2, yB);
-      if (slitY1 <= slitY0) { slitY0 = null; slitY1 = null; }
-    }
+    return out;
+  }
+
+  function matTranslate(tx, ty, tz) {
+    return [
+      1, 0, 0, tx,
+      0, 1, 0, ty,
+      0, 0, 1, tz,
+      0, 0, 0, 1
+    ];
+  }
+
+  // Rodrigues' rotation matrix around unit axis (ux, uy, uz) by angle theta (radians)
+  function matRotateAxis(ux, uy, uz, theta) {
+    var c = Math.cos(theta);
+    var s = Math.sin(theta);
+    var omc = 1 - c;
+    return [
+      c + ux * ux * omc,      ux * uy * omc - uz * s, ux * uz * omc + uy * s, 0,
+      uy * ux * omc + uz * s, c + uy * uy * omc,      uy * uz * omc - ux * s, 0,
+      uz * ux * omc - uy * s, uz * uy * omc + ux * s, c + uz * uz * omc,      0,
+      0,                      0,                      0,                      1
+    ];
+  }
+
+  function transformPoint(m, p) {
     return {
-      r: r, h: h, t: t, tb: tb,
-      w: w,
-      topY: topY,
-      botY: botY,
-      eRx: eRx,
-      eRy: eRy,
-      eRxB: eRxB,
-      eRyB: eRyB,
-      slit: slit,
-      topEdge: edgeSegs(topY, eRx, eRy, -h / 2),
-      botEdge: edgeSegs(botY, eRxB, eRyB, h / 2),
-      slitY0: slitY0,
-      slitY1: slitY1
+      x: m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3],
+      y: m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
+      z: m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]
     };
   }
 
-  // Cone geometry at the current openT (shape-local coords, y down on screen).
-  // v4.14 (video: mathmarvels cone net) — a real peel, not a cross-fade:
-  // the apex stays FIXED at the top centre while the cone opens; a slit
-  // opens at the front centre and the surface peels apart symmetrically.
-  // beta is the slit's half-angle around the front: the wedge unrolled is
-  // 2*pi*t of the circumference, flattened into a sector of angle
-  // theta*t. The base circle stays on the centre line, its top always
-  // touching the sector arc's midpoint (apex + s straight down).
-  function s3dConeGeom(obj) {
-    const dims = S3D.dimsFor('cone', obj.size);
-    const r = dims.r, h = dims.h;
-    const s = Math.sqrt(r * r + h * h);
-    const t = S3D.smooth(obj.openT || 0);
-    const net = S3D.coneNet(r, h);
-    const RX = r * S3D_RX, RY = r * S3D_RY;
-    const beta = Math.PI * t;
-    const flipC = t; // base circle flips ellipse -> face-on circle with the unroll
-    const baseRy = S3D.lerp(RY, r, flipC);
-    const baseRx = S3D.lerp(RX, r, flipC);
-    return {
-      r: r, h: h, s: s, t: t, net: net,
-      theta: (Math.PI * 2 * r) / s,
-      apexX: 0, apexY: -h / 2, // fixed — the net grows down from the apex
-      // Base circle: centre sits baseRy below the sector arc's midpoint,
-      // so its top always touches the arc.
-      baseCx: 0,
-      baseCy: -h / 2 + s + baseRy,
-      baseRx: baseRx, baseRy: baseRy,
-      // The circle fades in over the first part of the opening so the
-      // closed cone looks exactly as before (no stray ellipse below it).
-      circleAlpha: Math.min(1, t / 0.15),
-      beta: beta,
-      // Slit rim points on the base ellipse (front centre at beta = 0,
-      // side extremes at beta = 90 deg, meeting at the back at beta = 180).
-      slitL: { x: -RX * Math.sin(beta), y: h / 2 + RY * Math.cos(beta) },
-      slitR: { x: RX * Math.sin(beta), y: h / 2 + RY * Math.cos(beta) }
-    };
+  function transformNormal(m, n) {
+    return vNorm({
+      x: m[0] * n.x + m[1] * n.y + m[2] * n.z,
+      y: m[4] * n.x + m[5] * n.y + m[6] * n.z,
+      z: m[8] * n.x + m[9] * n.y + m[10] * n.z
+    });
   }
 
-  // Hit polygons for a 3D shape (shape-local coords): [{name, pts}].
-  // Used for hit testing and for the selection bounds. Faces/parts are
-  // listed front-most first so the first hit wins.
-  function shape3dHitPolys(obj) {
-    const t = obj.openT || 0;
-    if (S3D.isBoxKind(obj.kind)) {
-      const polys = s3dBoxPolys(obj).filter((p) => p.visible);
-      polys.sort((a, b) => b.depth - a.depth); // closest first
-      return polys.map((p) => ({ name: p.name, pts: p.pts }));
+  // ============================================================================
+  // 2. COLOUR PALETTE & SHADING HELPERS
+  // ============================================================================
+
+  var FACE_STYLE = {
+    Front:  { hex: '#60A5FA', label: 'Front' },  // Sky Blue
+    Back:   { hex: '#A78BFA', label: 'Back' },   // Soft Violet
+    Right:  { hex: '#34D399', label: 'Right' },  // Mint Emerald
+    Left:   { hex: '#FBBF24', label: 'Left' },   // Warm Amber
+    Top:    { hex: '#F472B6', label: 'Top' },    // Rose Pink
+    Bottom: { hex: '#38BDF8', label: 'Base' }    // Cyan
+  };
+
+  function hexToRgb(hex) {
+    var n = parseInt(hex.slice(1), 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+
+  function shadeHex(hex, factor) {
+    var rgb = hexToRgb(hex);
+    var r = Math.max(0, Math.min(255, Math.round(rgb.r * factor)));
+    var g = Math.max(0, Math.min(255, Math.round(rgb.g * factor)));
+    var b = Math.max(0, Math.min(255, Math.round(rgb.b * factor)));
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+
+  function canonicalFaceName(n) {
+    if (n.z > 0.5) return 'Front';
+    if (n.z < -0.5) return 'Back';
+    if (n.x > 0.5) return 'Right';
+    if (n.x < -0.5) return 'Left';
+    if (n.y > 0.5) return 'Top';
+    return 'Bottom';
+  }
+
+  // Helper: subdivide a circular disk in local XY plane (transformed by mat) into
+  // spoke pie wedges so Painter's Algorithm sorts rims cleanly against curved walls.
+  function pushSubdividedCircle(faces, mat, radius, segs, color, label, part) {
+    var worldNormal = transformNormal(mat, v3(0, 0, 1));
+    var worldCenter = transformPoint(mat, v3(0, 0, 0));
+
+    for (var i = 0; i < segs; i++) {
+      var a0 = (i / segs) * Math.PI * 2;
+      var a1 = ((i + 1) / segs) * Math.PI * 2;
+      var p1 = transformPoint(mat, v3(radius * Math.cos(a0), radius * Math.sin(a0), 0));
+      var p2 = transformPoint(mat, v3(radius * Math.cos(a1), radius * Math.sin(a1), 0));
+
+      faces.push({
+        verts: [vCopy(worldCenter), p1, p2],
+        normal: worldNormal,
+        color: color,
+        label: (i === 0) ? label : null,
+        labelPos: (i === 0) ? vCopy(worldCenter) : null,
+        part: part || label,
+        strokeEdges: false,
+        edgeMask: [false, true, false] // stroke only outer circular rim
+      });
     }
-    if (obj.kind === 'cylinder') {
-      const g = s3dCylGeom(obj);
-      return [
-        { name: 'top', pts: ellipsePoly(0, g.topY, g.eRx, g.eRy, 20) },
-        { name: 'side', pts: [[-g.w / 2, g.topY], [g.w / 2, g.topY], [g.w / 2, g.botY], [-g.w / 2, g.botY]] },
-        { name: 'bottom', pts: ellipsePoly(0, g.botY, g.eRxB, g.eRyB, 20) }
-      ];
+  }
+
+  // ============================================================================
+  // 3. ALL 11 CANONICAL CUBE & CUBOID NET DEFINITIONS (DATA-DRIVEN TREES)
+  // ============================================================================
+  // Nets 1-6:  1-4-1 family (6 nets)
+  // Nets 7-9:  2-3-1 family (3 nets)
+  // Net 10:    2-2-2 staircase family (1 net)
+  // Net 11:    3-3 staggered family (1 net)
+
+  var NETS = [
+    {
+      id: 1,
+      name: 'Net 1 (1-4-1 Cross)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'L' },
+        { parent: 0,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 0,  dir: 'B' }
+      ]
+    },
+    {
+      id: 2,
+      name: 'Net 2 (1-4-1 End-End)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 0,  dir: 'B' }
+      ]
+    },
+    {
+      id: 3,
+      name: 'Net 3 (1-4-1 Offset 1-2)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 1,  dir: 'B' }
+      ]
+    },
+    {
+      id: 4,
+      name: 'Net 4 (1-4-1 Offset 1-3)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 2,  dir: 'B' }
+      ]
+    },
+    {
+      id: 5,
+      name: 'Net 5 (1-4-1 Opposite Ends)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 3,  dir: 'B' }
+      ]
+    },
+    {
+      id: 6,
+      name: 'Net 6 (1-4-1 Staggered Mid)',
+      family: '1-4-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'L' },
+        { parent: 0,  dir: 'R' },
+        { parent: 2,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 2,  dir: 'B' }
+      ]
+    },
+    {
+      id: 7,
+      name: 'Net 7 (2-3-1 Left Flap)',
+      family: '2-3-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 3,  dir: 'L' },
+        { parent: 0,  dir: 'B' }
+      ]
+    },
+    {
+      id: 8,
+      name: 'Net 8 (2-3-1 Mid Flap)',
+      family: '2-3-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 3,  dir: 'L' },
+        { parent: 1,  dir: 'B' }
+      ]
+    },
+    {
+      id: 9,
+      name: 'Net 9 (2-3-1 Right Flap)',
+      family: '2-3-1',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 0,  dir: 'T' },
+        { parent: 3,  dir: 'L' },
+        { parent: 2,  dir: 'B' }
+      ]
+    },
+    {
+      id: 10,
+      name: 'Net 10 (2-2-2 Staircase)',
+      family: '2-2-2',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'T' },
+        { parent: 2,  dir: 'R' },
+        { parent: 3,  dir: 'T' },
+        { parent: 4,  dir: 'R' }
+      ]
+    },
+    {
+      id: 11,
+      name: 'Net 11 (3-3 Staggered)',
+      family: '3-3',
+      nodes: [
+        { parent: -1, dir: null },
+        { parent: 0,  dir: 'R' },
+        { parent: 1,  dir: 'R' },
+        { parent: 2,  dir: 'T' },
+        { parent: 3,  dir: 'R' },
+        { parent: 4,  dir: 'R' }
+      ]
     }
-    if (obj.kind === 'cone') {
-      const g = s3dConeGeom(obj);
-      const RX = g.r * S3D_RX, RY = g.r * S3D_RY;
-      // v4.14: side = the remaining-cone triangle (covers the lobes at
-      // every open step) + the sector fan once it has opened.
-      const polys = [
-        { name: 'side', pts: [[g.apexX, g.apexY], [-RX, g.h / 2], [RX, g.h / 2]] }
-      ];
-      if (t >= 0.02) {
-        const span = g.theta * t;
-        const aMid = Math.PI / 2;
-        const fan = [[g.apexX, g.apexY]];
-        for (let i = 0; i <= 12; i++) {
-          const a = aMid - span / 2 + (span * i) / 12;
-          fan.push([g.apexX + Math.cos(a) * g.s, g.apexY + Math.sin(a) * g.s]);
+  ];
+
+  // ============================================================================
+  // 4. SOLID DEFINITIONS & DEFAULT PROPORTIONS
+  // ============================================================================
+
+  var SOLIDS = {
+    cube: {
+      id: 'cube',
+      name: 'Cube',
+      hasNets: true,
+      dims: { l: 1.0, b: 1.0, h: 1.0 },
+      dimLabels: { x: 'a', y: 'a', z: 'a' },
+      baseScale: 0.19,
+      formula: 'Surface Area = 6a²'
+    },
+    cuboid: {
+      id: 'cuboid',
+      name: 'Cuboid',
+      hasNets: true,
+      dims: { l: 1.50, b: 0.75, h: 1.00 },
+      dimLabels: { x: 'l', y: 'h', z: 'b' },
+      baseScale: 0.175,
+      formula: 'Surface Area = 2(lb + bh + hl)'
+    },
+    rectangular_prism: {
+      id: 'rectangular_prism',
+      name: 'Rectangular Prism',
+      hasNets: true,
+      dims: { l: 1.60, b: 0.90, h: 0.65 },
+      dimLabels: { x: 'l', y: 'h', z: 'b' },
+      baseScale: 0.165,
+      formula: 'Surface Area = 2(lb + bh + hl)'
+    },
+    square_prism: {
+      id: 'square_prism',
+      name: 'Square Prism',
+      hasNets: true,
+      dims: { l: 1.50, b: 0.75, h: 0.75 },
+      dimLabels: { x: 'a', y: 'h', z: 'a' },
+      baseScale: 0.165,
+      formula: 'Surface Area = 2a² + 4ah'
+    },
+    cylinder: {
+      id: 'cylinder',
+      name: 'Cylinder',
+      hasNets: false,
+      dims: { r: 0.50, h: 1.20 },
+      baseScale: 0.15,
+      formula: 'Surface Area = 2πr² + 2πrh'
+    },
+    cone: {
+      id: 'cone',
+      name: 'Cone',
+      hasNets: false,
+      dims: { r: 0.50, h: 1.20 },
+      baseScale: 0.18,
+      formula: 'Surface Area = πr² + πrl'
+    },
+    sphere: {
+      id: 'sphere',
+      name: 'Sphere',
+      hasNets: false,
+      dims: { r: 0.50 },
+      baseScale: 0.145,
+      formula: 'Surface Area = 4πr²'
+    },
+    hemisphere: {
+      id: 'hemisphere',
+      name: 'Hemisphere',
+      hasNets: false,
+      dims: { r: 0.50 },
+      baseScale: 0.145,
+      formula: 'Total Surface Area = 3πr²'
+    }
+  };
+
+  // ============================================================================
+  // 5. FOLD ANGLE & EASING HELPERS
+  // ============================================================================
+
+  function clamp01(t) {
+    return t < 0 ? 0 : t > 1 ? 1 : t;
+  }
+
+  function easeInOutCubic(t) {
+    t = clamp01(t);
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  function boxFoldAngle(t) {
+    return (1 - clamp01(t)) * (Math.PI / 2);
+  }
+
+  // ============================================================================
+  // 6. BOX / PRISM MESH BUILDER (CUBE, CUBOID, RECTANGULAR & SQUARE PRISM)
+  // ============================================================================
+
+  function axisLength(axis, dims) {
+    if (Math.abs(axis.x) > 0.5) return dims.l;
+    if (Math.abs(axis.y) > 0.5) return dims.h;
+    return dims.b;
+  }
+
+  function axisLabel(axis, dimLabels) {
+    if (Math.abs(axis.x) > 0.5) return dimLabels.x;
+    if (Math.abs(axis.y) > 0.5) return dimLabels.y;
+    return dimLabels.z;
+  }
+
+  function buildBoxMesh(solidDef, t, options) {
+    var netIndex = (options && options.netIndex != null) ? options.netIndex : 1;
+    var net = NETS[Math.max(0, Math.min(NETS.length - 1, netIndex - 1))];
+    var dims = (options && options.dims) ? options.dims : solidDef.dims;
+    var dimLabels = solidDef.dimLabels;
+    var theta = boxFoldAngle(t);
+
+    // Subdivide each box face into a subGrid x subGrid patch mesh when partially open
+    // so elongated prisms (Rectangular Prism, Square Prism, Cuboid) sort cleanly
+    // with zero Painter's Algorithm face-popping at any fold angle or rotation.
+    var subGrid = (options && options.subdivide === false) ? 1 : 4;
+
+    var computed = new Array(net.nodes.length);
+
+    for (var i = 0; i < net.nodes.length; i++) {
+      var node = net.nodes[i];
+      if (node.parent === -1) {
+        var u0 = v3(1, 0, 0);
+        var v0 = v3(0, 1, 0);
+        var n0 = v3(0, 0, 1);
+        computed[i] = {
+          u: u0,
+          v: v0,
+          n: n0,
+          w: axisLength(u0, dims),
+          h: axisLength(v0, dims),
+          uLabel: axisLabel(u0, dimLabels),
+          vLabel: axisLabel(v0, dimLabels),
+          matrix: matIdentity(),
+          usedEdges: { R: false, L: false, T: false, B: false }
+        };
+      } else {
+        var p = computed[node.parent];
+        var d = node.dir;
+        var u, v, n;
+        var pivotX = 0, pivotY = 0;
+        var axX = 0, axY = 0, axZ = 0;
+        var offX = 0, offY = 0;
+        var oppositeDir;
+
+        if (d === 'R') {
+          u = vScale(p.n, -1);
+          v = p.v;
+          n = p.u;
+          pivotX = p.w / 2;
+          axY = 1;
+          oppositeDir = 'L';
+        } else if (d === 'L') {
+          u = p.n;
+          v = p.v;
+          n = vScale(p.u, -1);
+          pivotX = -p.w / 2;
+          axY = -1;
+          oppositeDir = 'R';
+        } else if (d === 'T') {
+          u = p.u;
+          v = vScale(p.n, -1);
+          n = p.v;
+          pivotY = p.h / 2;
+          axX = -1;
+          oppositeDir = 'B';
+        } else { // 'B'
+          u = p.u;
+          v = p.n;
+          n = vScale(p.v, -1);
+          pivotY = -p.h / 2;
+          axX = 1;
+          oppositeDir = 'T';
         }
-        polys.push({ name: 'side', pts: fan });
+
+        var w = axisLength(u, dims);
+        var h = axisLength(v, dims);
+        if (d === 'R') offX = w / 2;
+        else if (d === 'L') offX = -w / 2;
+        else if (d === 'T') offY = h / 2;
+        else offY = -h / 2;
+
+        p.usedEdges[d] = true;
+
+        var mPivot = matTranslate(pivotX, pivotY, 0);
+        var mRot = matRotateAxis(axX, axY, axZ, theta);
+        var mOff = matTranslate(offX, offY, 0);
+        var mLocal = matMul(matMul(mPivot, mRot), mOff);
+        var mWorld = matMul(p.matrix, mLocal);
+
+        var used = { R: false, L: false, T: false, B: false };
+        used[oppositeDir] = true;
+
+        computed[i] = {
+          u: u,
+          v: v,
+          n: n,
+          w: w,
+          h: h,
+          uLabel: axisLabel(u, dimLabels),
+          vLabel: axisLabel(v, dimLabels),
+          matrix: mWorld,
+          usedEdges: used
+        };
       }
-      // Base circle: at the cone base while closed, at its tangent spot
-      // once the slit has opened (same fade as the drawing, so there is
-      // no phantom hit area below a closed cone).
-      const ba = g.circleAlpha;
-      const bcx = 0, bcy = (1 - ba) * (g.h / 2) + ba * g.baseCy;
-      const brx = (1 - ba) * RX + ba * g.baseRx;
-      const bry = (1 - ba) * RY + ba * g.baseRy;
-      polys.push({ name: 'base', pts: ellipsePoly(bcx, bcy, brx, bry, 20) });
-      return polys;
     }
-    if (obj.kind === 'sphere') {
-      const r = S3D.dimsFor('sphere', obj.size).r;
-      return [{ name: 'all', pts: ellipsePoly(0, 0, r, r, 24) }];
-    }
-    if (obj.kind === 'hemisphere') {
-      const r = S3D.dimsFor('hemisphere', obj.size).r;
-      const dome = [];
-      for (let i = 0; i <= 12; i++) {
-        const a = Math.PI + (Math.PI * i) / 12; // upper semicircle
-        dome.push([Math.cos(a) * r, Math.sin(a) * r]);
-      }
-      return [
-        { name: 'dome', pts: dome },
-        { name: 'base', pts: ellipsePoly(0, 0, r, r * 0.35, 20) }
+
+    var faces = [];
+    var rawFaces = []; // un-subdivided 6 logical faces for exact inspection/testing
+    var dimAnnotations = [];
+    var seenDimLabels = {};
+
+    for (var j = 0; j < computed.length; j++) {
+      var c = computed[j];
+      var hw = c.w / 2;
+      var hh = c.h / 2;
+      var worldNormal = transformNormal(c.matrix, v3(0, 0, 1));
+      var worldCenter = transformPoint(c.matrix, v3(0, 0, 0));
+      var canonical = canonicalFaceName(c.n);
+      var style = FACE_STYLE[canonical];
+
+      var cornerLocal = [
+        v3(-hw, -hh, 0),
+        v3( hw, -hh, 0),
+        v3( hw,  hh, 0),
+        v3(-hw,  hh, 0)
       ];
+      rawFaces.push({
+        verts: cornerLocal.map(function (pt) { return transformPoint(c.matrix, pt); }),
+        normal: worldNormal,
+        color: style.hex,
+        label: style.label,
+        canonical: canonical,
+        part: canonical
+      });
+
+      var midRow = Math.floor(subGrid / 2);
+      var midCol = Math.floor(subGrid / 2);
+
+      for (var gy = 0; gy < subGrid; gy++) {
+        var y0 = -hh + (gy / subGrid) * c.h;
+        var y1 = -hh + ((gy + 1) / subGrid) * c.h;
+        for (var gx = 0; gx < subGrid; gx++) {
+          var x0 = -hw + (gx / subGrid) * c.w;
+          var x1 = -hw + ((gx + 1) / subGrid) * c.w;
+          var isLabelCell = (gy === midRow && gx === midCol);
+
+          faces.push({
+            verts: [
+              transformPoint(c.matrix, v3(x0, y0, 0)),
+              transformPoint(c.matrix, v3(x1, y0, 0)),
+              transformPoint(c.matrix, v3(x1, y1, 0)),
+              transformPoint(c.matrix, v3(x0, y1, 0))
+            ],
+            normal: worldNormal,
+            color: style.hex,
+            label: isLabelCell ? style.label : null,
+            labelPos: isLabelCell ? vCopy(worldCenter) : null,
+            canonical: canonical,
+            part: canonical,
+            strokeEdges: (subGrid === 1),
+            edgeMask: [
+              gy === 0,            // bottom edge
+              gx === subGrid - 1,  // right edge
+              gy === subGrid - 1,  // top edge
+              gx === 0             // left edge
+            ]
+          });
+        }
+      }
+
+      // Collect clean textbook dimension labels on free outer edges of the net
+      var edgeCandidates = [
+        { dir: 'T', a: cornerLocal[3], b: cornerLocal[2], out: v3(0, 1, 0),  text: c.uLabel },
+        { dir: 'B', a: cornerLocal[0], b: cornerLocal[1], out: v3(0, -1, 0), text: c.uLabel },
+        { dir: 'R', a: cornerLocal[1], b: cornerLocal[2], out: v3(1, 0, 0),  text: c.vLabel },
+        { dir: 'L', a: cornerLocal[0], b: cornerLocal[3], out: v3(-1, 0, 0), text: c.vLabel }
+      ];
+      for (var e = 0; e < edgeCandidates.length; e++) {
+        var ec = edgeCandidates[e];
+        if (!c.usedEdges[ec.dir] && !seenDimLabels[ec.text]) {
+          seenDimLabels[ec.text] = true;
+          var midLocal = vAdd(vScale(vAdd(ec.a, ec.b), 0.5), vScale(ec.out, 0.16));
+          dimAnnotations.push({
+            pos: transformPoint(c.matrix, midLocal),
+            text: ec.text
+          });
+        }
+      }
     }
-    return [];
+
+    return { faces: faces, rawFaces: rawFaces, dimAnnotations: dimAnnotations };
+  }
+
+  // ============================================================================
+  // 7. CYLINDER MESH BUILDER (SUBDIVIDED CURVED WALL + RADIAL WEDGE CAPS)
+  // ============================================================================
+
+  function buildCylinderMesh(solidDef, t, options) {
+    var dims = (options && options.dims) ? options.dims : solidDef.dims;
+    var r = dims.r;
+    var h = dims.h;
+    var C = 2 * Math.PI * r;
+    var segs = 28;
+    var rows = 4; // vertical subdivision guarantees clean Painter's Algorithm sorting near caps
+    var u = clamp01(t);
+    var oneMinusT = 1 - u;
+
+    var faces = [];
+    var dimAnnotations = [];
+
+    function cylPoint(s, y) {
+      if (oneMinusT < 1e-4) {
+        return v3(s, y, 0);
+      }
+      var R = r / oneMinusT;
+      var alpha = s / R;
+      return v3(R * Math.sin(alpha), y, -R * (1 - Math.cos(alpha)));
+    }
+
+    function cylNormal(s) {
+      if (oneMinusT < 1e-4) return v3(0, 0, 1);
+      var R = r / oneMinusT;
+      var alpha = s / R;
+      return v3(Math.sin(alpha), 0, Math.cos(alpha));
+    }
+
+    // 1) Curved lateral surface (rows x segs quads)
+    var midRow = Math.floor(rows / 2);
+    var midCol = Math.floor(segs / 2);
+    var wallCenter = cylPoint(0, 0);
+
+    for (var row = 0; row < rows; row++) {
+      var y0 = -h / 2 + (row / rows) * h;
+      var y1 = -h / 2 + ((row + 1) / rows) * h;
+      for (var i = 0; i < segs; i++) {
+        var s0 = -C / 2 + (i / segs) * C;
+        var s1 = -C / 2 + ((i + 1) / segs) * C;
+        var sMid = (s0 + s1) * 0.5;
+        var isLabelPatch = (row === midRow && i === midCol);
+
+        faces.push({
+          verts: [
+            cylPoint(s0, y0),
+            cylPoint(s1, y0),
+            cylPoint(s1, y1),
+            cylPoint(s0, y1)
+          ],
+          normal: cylNormal(sMid),
+          color: '#60A5FA',
+          label: isLabelPatch ? 'Curved Surface' : null,
+          labelPos: isLabelPatch ? vCopy(wallCenter) : null,
+          part: 'side',
+          strokeEdges: false,
+          edgeMask: [row === 0, i === segs - 1, row === rows - 1, i === 0]
+        });
+      }
+    }
+
+    // 2) Top & Bottom circular caps subdivided into spoke wedges (zero z-clipping!)
+    var foldAngle = oneMinusT * (Math.PI / 2);
+
+    var mTop = matMul(
+      matTranslate(0, h / 2, 0),
+      matMul(matRotateAxis(-1, 0, 0, foldAngle), matTranslate(0, r, 0))
+    );
+    pushSubdividedCircle(faces, mTop, r, segs, '#F472B6', 'Top', 'top');
+
+    var mBot = matMul(
+      matTranslate(0, -h / 2, 0),
+      matMul(matRotateAxis(1, 0, 0, foldAngle), matTranslate(0, -r, 0))
+    );
+    pushSubdividedCircle(faces, mBot, r, segs, '#34D399', 'Base', 'bottom');
+
+    // Textbook dimension annotations when open
+    dimAnnotations.push({ pos: v3(C / 2 + 0.18, 0, 0), text: 'h' });
+    dimAnnotations.push({ pos: v3(-C * 0.28, h / 2 + 0.18, 0), text: '2πr' });
+    dimAnnotations.push({
+      pos: transformPoint(mBot, v3(r * 0.52, -0.02, 0)),
+      text: 'r',
+      lineFrom: transformPoint(mBot, v3(0, 0, 0)),
+      lineTo: transformPoint(mBot, v3(r, 0, 0))
+    });
+
+    return { faces: faces, dimAnnotations: dimAnnotations };
+  }
+
+  // ============================================================================
+  // 8. CONE MESH BUILDER (ISOMETRIC SECTOR UNROLL + SUBDIVIDED RADIAL BANDS)
+  // ============================================================================
+
+  function buildConeMesh(solidDef, t, options) {
+    var dims = (options && options.dims) ? options.dims : solidDef.dims;
+    var r = dims.r;
+    var h = dims.h;
+    var l = Math.hypot(r, h);
+    var u = clamp01(t);
+    var segs = 28;
+    var bands = 3; // spoke bands along slant height for crisp depth sorting
+
+    var ratio = r / l;
+    var gamma0 = Math.asin(ratio);
+    var sinGamma = ratio + u * (1 - ratio);
+    var gamma = Math.asin(Math.min(1, sinGamma));
+    var cosGamma = Math.cos(gamma);
+
+    // Exact azimuthal span so base arc length is ALWAYS 2*pi*r
+    var phiSpan = (2 * Math.PI * ratio) / sinGamma;
+
+    var apex = v3(0, l / 2, 0);
+    var axis = v3(0, -cosGamma, -sinGamma);
+    var e1 = v3(0, -sinGamma, cosGamma);
+    var e2 = v3(1, 0, 0);
+
+    function conePoint(slantU, phi) {
+      var spoke = vAdd(vScale(e1, Math.cos(phi)), vScale(e2, Math.sin(phi)));
+      var dir = vAdd(vScale(axis, cosGamma), vScale(spoke, sinGamma));
+      return vAdd(apex, vScale(dir, slantU));
+    }
+
+    function coneNormal(phi) {
+      var spoke = vAdd(vScale(e1, Math.cos(phi)), vScale(e2, Math.sin(phi)));
+      return vNorm(vAdd(vScale(axis, -sinGamma), vScale(spoke, cosGamma)));
+    }
+
+    var faces = [];
+    var dimAnnotations = [];
+    var midSeg = Math.floor(segs / 2);
+    var labelPt = conePoint(l * 0.62, 0);
+
+    for (var i = 0; i < segs; i++) {
+      var phi0 = -phiSpan / 2 + (i / segs) * phiSpan;
+      var phi1 = -phiSpan / 2 + ((i + 1) / segs) * phiSpan;
+      var phiMid = (phi0 + phi1) * 0.5;
+      var norm = coneNormal(phiMid);
+
+      for (var b = 0; b < bands; b++) {
+        var u0 = (b / bands) * l;
+        var u1 = ((b + 1) / bands) * l;
+        var isLabelPatch = (i === midSeg && b === 1);
+
+        if (b === 0) {
+          // Apex triangle — fresh copy of apex per triangle (never shared by reference!)
+          faces.push({
+            verts: [vCopy(apex), conePoint(u1, phi0), conePoint(u1, phi1)],
+            normal: norm,
+            color: '#A78BFA',
+            part: 'side',
+            label: null,
+            strokeEdges: false,
+            edgeMask: [i === 0, false, i === segs - 1]
+          });
+        } else {
+          faces.push({
+            verts: [
+              conePoint(u0, phi0),
+              conePoint(u1, phi0),
+              conePoint(u1, phi1),
+              conePoint(u0, phi1)
+            ],
+            normal: norm,
+            color: '#A78BFA',
+            label: isLabelPatch ? 'Curved Sector' : null,
+            labelPos: isLabelPatch ? vCopy(labelPt) : null,
+            part: 'side',
+            strokeEdges: false,
+            edgeMask: [i === 0, b === bands - 1, i === segs - 1, false]
+          });
+        }
+      }
+    }
+
+    // Hinged base circle subdivided into spoke wedges
+    var baseFold = (1 - u) * (Math.PI / 2 + gamma0);
+    var mBase = matMul(
+      matTranslate(0, -l / 2, 0),
+      matMul(matRotateAxis(1, 0, 0, baseFold), matTranslate(0, -r, 0))
+    );
+    pushSubdividedCircle(faces, mBase, r, segs, '#FBBF24', 'Base', 'base');
+
+    // Textbook dimension annotations when open
+    var halfSector = Math.PI * ratio;
+    var slantMid = vAdd(apex, v3(Math.sin(halfSector) * l * 0.52 + 0.16, -Math.cos(halfSector) * l * 0.52, 0));
+    var sectorDeg = Math.round(3600 * ratio) / 10; // exact to 0.1 degree (textbook-honest)
+    dimAnnotations.push({ pos: slantMid, text: 'l' });
+    dimAnnotations.push({ pos: vAdd(apex, v3(0, -0.28, 0)), text: sectorDeg + '°' });
+    dimAnnotations.push({
+      pos: transformPoint(mBase, v3(r * 0.52, -0.02, 0)),
+      text: 'r',
+      lineFrom: transformPoint(mBase, v3(0, 0, 0)),
+      lineTo: transformPoint(mBase, v3(r, 0, 0))
+    });
+
+    return { faces: faces, dimAnnotations: dimAnnotations };
+  }
+
+  // ============================================================================
+  // 9. SPHERE & HEMISPHERE MESH BUILDER (SMOOTH 12-GORE ORANGE-PEEL UNFOLDING)
+  // ============================================================================
+
+  function buildSphereLikeMesh(solidDef, t, options, isHemisphere) {
+    var dims = (options && options.dims) ? options.dims : solidDef.dims;
+    var r = dims.r;
+    var u = clamp01(t);
+    var oneMinusT = 1 - u;
+
+    var numGores = 12;
+    var latSteps = isHemisphere ? 7 : 12;
+    var latMin = isHemisphere ? 0 : -Math.PI / 2;
+    var latMax = Math.PI / 2;
+    var dLam = (2 * Math.PI) / numGores;
+    var C = 2 * Math.PI * r;
+
+    var gorePalette = ['#60A5FA', '#38BDF8', '#34D399', '#A78BFA', '#F472B6', '#FBBF24'];
+    var faces = [];
+    var dimAnnotations = [];
+
+    function equatorFrame(s) {
+      if (oneMinusT < 1e-4) {
+        return {
+          origin: v3(s, 0, 0),
+          tangentX: v3(1, 0, 0),
+          normalZ: v3(0, 0, 1)
+        };
+      }
+      var R = r / oneMinusT;
+      var alpha = s / R;
+      return {
+        origin: v3(R * Math.sin(alpha), 0, -R * (1 - Math.cos(alpha))),
+        tangentX: v3(Math.cos(alpha), 0, -Math.sin(alpha)),
+        normalZ: v3(Math.sin(alpha), 0, Math.cos(alpha))
+      };
+    }
+
+    function meridianOffset(phi) {
+      var arcLen = r * phi;
+      if (oneMinusT < 1e-4) {
+        return { y: arcLen, zBack: 0, ny: 0, nz: 1 };
+      }
+      var R = r / oneMinusT;
+      var beta = arcLen / R;
+      return {
+        y: R * Math.sin(beta),
+        zBack: -R * (1 - Math.cos(beta)),
+        ny: Math.sin(beta),
+        nz: Math.cos(beta)
+      };
+    }
+
+    for (var g = 0; g < numGores; g++) {
+      var sCenter = -C / 2 + ((g + 0.5) / numGores) * C;
+      var frame = equatorFrame(sCenter);
+      var goreColor = gorePalette[g % gorePalette.length];
+
+      for (var j = 0; j < latSteps; j++) {
+        var phi0 = latMin + (j / latSteps) * (latMax - latMin);
+        var phi1 = latMin + ((j + 1) / latSteps) * (latMax - latMin);
+        var phiMid = (phi0 + phi1) * 0.5;
+
+        var m0 = meridianOffset(phi0);
+        var m1 = meridianOffset(phi1);
+        var mMid = meridianOffset(phiMid);
+
+        // v5.7 chord fix: gore half-width is the CHORD r*sin(dLam/2) when
+        // closed (the old arc width r*dLam/2 bulged the closed sphere by
+        // ~3.4%), easing to the true arc width when fully open so the flat
+        // net is exactly 2*pi*r wide. The matching inward normal offset
+        // (1-u scaled) puts closed gore edges exactly on the sphere.
+        var halfLam = dLam * 0.5;
+        var hwFactor = Math.sin(halfLam) + u * (halfLam - Math.sin(halfLam));
+        var hw0 = r * hwFactor * Math.max(0, Math.cos(phi0));
+        var hw1 = r * hwFactor * Math.max(0, Math.cos(phi1));
+
+        function gorePt(m, dx, phi) {
+          var chordIn = -r * (1 - Math.cos(halfLam)) * Math.max(0, Math.cos(phi)) * oneMinusT;
+          return vAdd(
+            vAdd(frame.origin, vScale(frame.tangentX, dx)),
+            vAdd(v3(0, m.y, 0), vScale(frame.normalZ, m.zBack + chordIn))
+          );
+        }
+
+        var p0 = gorePt(m0, -hw0, phi0);
+        var p1 = gorePt(m0,  hw0, phi0);
+        var p2 = gorePt(m1,  hw1, phi1);
+        var p3 = gorePt(m1, -hw1, phi1);
+
+        var nWorld = vNorm(vAdd(v3(0, mMid.ny, 0), vScale(frame.normalZ, mMid.nz)));
+        var isLabelQuad = (g === Math.floor(numGores / 2) && j === Math.floor(latSteps / 2));
+
+        faces.push({
+          verts: [p0, p1, p2, p3],
+          normal: nWorld,
+          color: goreColor,
+          label: isLabelQuad ? (isHemisphere ? 'Curved Dome' : 'Peel Gores') : null,
+          part: isHemisphere ? 'dome' : 'all',
+          strokeEdges: false,
+          edgeMask: [j === 0, true, j === latSteps - 1, true]
+        });
+      }
+    }
+
+    if (isHemisphere) {
+      var baseFold = oneMinusT * (Math.PI / 2);
+      var mBase = matMul(
+        matRotateAxis(1, 0, 0, baseFold),
+        matTranslate(0, -r, 0)
+      );
+      pushSubdividedCircle(faces, mBase, r, 28, '#FBBF24', 'Flat Base', 'base');
+
+      dimAnnotations.push({ pos: v3(0, (Math.PI * r) / 2 + 0.16, 0), text: '2πr (equator)' });
+      dimAnnotations.push({ pos: v3(C / 2 + 0.22, (Math.PI * r) / 4, 0), text: 'πr/2' });
+      dimAnnotations.push({
+        pos: transformPoint(mBase, v3(r * 0.52, -0.02, 0)),
+        text: 'r',
+        lineFrom: transformPoint(mBase, v3(0, 0, 0)),
+        lineTo: transformPoint(mBase, v3(r, 0, 0))
+      });
+    } else {
+      dimAnnotations.push({ pos: v3(0, (Math.PI * r) / 2 + 0.18, 0), text: '2πr (equator)' });
+      dimAnnotations.push({ pos: v3(C / 2 + 0.20, 0, 0), text: 'πr' });
+    }
+
+    return { faces: faces, dimAnnotations: dimAnnotations };
+  }
+
+  // ============================================================================
+  // 10. UNIFIED MESH BUILDER + AUTO-CENTERING (ZERO JUMP DURING ANIMATION)
+  // ============================================================================
+
+  function buildMesh(shape, t, options) {
+    var solidDef = SOLIDS[shape] || SOLIDS.cube;
+    var u = clamp01(t);
+    var built;
+
+    if (
+      solidDef.id === 'cube' ||
+      solidDef.id === 'cuboid' ||
+      solidDef.id === 'rectangular_prism' ||
+      solidDef.id === 'square_prism'
+    ) {
+      built = buildBoxMesh(solidDef, u, options);
+    } else if (solidDef.id === 'cylinder') {
+      built = buildCylinderMesh(solidDef, u, options);
+    } else if (solidDef.id === 'cone') {
+      built = buildConeMesh(solidDef, u, options);
+    } else if (solidDef.id === 'sphere') {
+      built = buildSphereLikeMesh(solidDef, u, options, false);
+    } else {
+      built = buildSphereLikeMesh(solidDef, u, options, true);
+    }
+
+    // Center the mesh continuously by its 3D bounding box so it never jumps
+    var minX = Infinity, maxX = -Infinity;
+    var minY = Infinity, maxY = -Infinity;
+    var minZ = Infinity, maxZ = -Infinity;
+
+    for (var i = 0; i < built.faces.length; i++) {
+      var vs = built.faces[i].verts;
+      for (var j = 0; j < vs.length; j++) {
+        var p = vs[j];
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+
+    var cx = (minX + maxX) * 0.5;
+    var cy = (minY + maxY) * 0.5;
+    var cz = (minZ + maxZ) * 0.5;
+
+    for (var f = 0; f < built.faces.length; f++) {
+      var faceObj = built.faces[f];
+      var verts = faceObj.verts;
+      for (var k = 0; k < verts.length; k++) {
+        verts[k].x -= cx;
+        verts[k].y -= cy;
+        verts[k].z -= cz;
+      }
+      if (faceObj.labelPos) {
+        faceObj.labelPos.x -= cx;
+        faceObj.labelPos.y -= cy;
+        faceObj.labelPos.z -= cz;
+      }
+    }
+
+    if (built.rawFaces) {
+      for (var rf = 0; rf < built.rawFaces.length; rf++) {
+        var rv = built.rawFaces[rf].verts;
+        for (var rk = 0; rk < rv.length; rk++) {
+          rv[rk].x -= cx;
+          rv[rk].y -= cy;
+          rv[rk].z -= cz;
+        }
+      }
+    }
+
+    for (var a = 0; a < built.dimAnnotations.length; a++) {
+      var ann = built.dimAnnotations[a];
+      ann.pos.x -= cx;
+      ann.pos.y -= cy;
+      ann.pos.z -= cz;
+      if (ann.lineFrom) {
+        ann.lineFrom.x -= cx;
+        ann.lineFrom.y -= cy;
+        ann.lineFrom.z -= cz;
+      }
+      if (ann.lineTo) {
+        ann.lineTo.x -= cx;
+        ann.lineTo.y -= cy;
+        ann.lineTo.z -= cz;
+      }
+    }
+
+    return {
+      solidDef: solidDef,
+      faces: built.faces,
+      rawFaces: built.rawFaces || built.faces,
+      dimAnnotations: built.dimAnnotations
+    };
+  }
+
+  // ============================================================================
+  // 11. 3D VIEW ROTATION & PERSPECTIVE PROJECTION
+  // ============================================================================
+
+  function rotateView(p, cosX, sinX, cosY, sinY) {
+    var x1 = p.x * cosY + p.z * sinY;
+    var z1 = -p.x * sinY + p.z * cosY;
+    var y2 = p.y * cosX - z1 * sinX;
+    var z2 = p.y * sinX + z1 * cosX;
+    return { x: x1, y: y2, z: z2 };
+  }
+
+  function projectPoint(p, cx, cy, scale, fov) {
+    var denom = fov - p.z;
+    if (denom < 0.5) denom = 0.5;
+    var persp = fov / denom;
+    return {
+      x: cx + p.x * scale * persp,
+      y: cy - p.y * scale * persp,
+      z: p.z,
+      persp: persp
+    };
+  }
+
+  // ============================================================================
+  // 12. MAIN CANVAS 2D RENDERER: draw(ctx, shape, t, rotationX, rotationY, options)
+  // ============================================================================
+
+  var LIGHT_DIR = vNorm(v3(0.32, 0.52, 0.79));
+
+  function draw(ctx, shape, t, rotationX, rotationY, options) {
+    options = options || {};
+    var u = clamp01(t);
+    var mesh = buildMesh(shape, u, options);
+
+    var canvasW = ctx.canvas ? ctx.canvas.clientWidth || ctx.canvas.width : 600;
+    var canvasH = ctx.canvas ? ctx.canvas.clientHeight || ctx.canvas.height : 450;
+    var cx = (options.x != null) ? options.x : canvasW * 0.5;
+    var cy = (options.y != null) ? options.y : canvasH * 0.5;
+    var refSize = (options.size != null) ? options.size : Math.min(canvasW, canvasH);
+    var scaleMul = (options.scale != null) ? options.scale : 1.0;
+    // v5.7: pxScale = explicit pixels per geometry unit (board auto-fit).
+    var scale = (options.pxScale != null) ? options.pxScale
+      : refSize * mesh.solidDef.baseScale * scaleMul;
+    var fov = 8.5;
+
+    var showFaceLabels = (options.showFaceLabels !== false);
+    var showDimLabels = (options.showDimLabels !== false);
+    var edgeColor = options.edgeColor || '#1E293B';
+    var edgeWidth = (options.edgeWidth != null) ? options.edgeWidth : 1.8;
+    var opacity = (options.opacity != null) ? options.opacity : 1.0;
+    // v5.7 theme + user-colour options (board integration).
+    var faceColorsByPart = options.faceColorsByPart || null;
+    var noFill = !!options.noFill;
+    var dimBoxFill = options.dimBoxFill || '#FFFFFF';
+    var dimBoxStroke = options.dimBoxStroke || '#CBD5E1';
+    var dimTextColor = options.dimTextColor || '#0F172A';
+    var dimLineColor = options.dimLineColor || '#0F172A';
+    var faceLabelFront = options.faceLabelFront || '#0F172A';
+    var faceLabelBack = options.faceLabelBack || '#F8FAFC';
+    // v5.7 cull-pop fix: back faces fade in over t in [0, 0.12] instead of
+    // appearing suddenly at t=0.002. In wireframe (noFill) they stay faintly
+    // visible at all t, like hidden lines.
+    var backAlpha = noFill ? 0.35 : Math.min(1, u / 0.12);
+
+    var cosX = Math.cos(rotationX || 0);
+    var sinX = Math.sin(rotationX || 0);
+    var cosY = Math.cos(rotationY || 0);
+    var sinY = Math.sin(rotationY || 0);
+
+    var drawList = [];
+    for (var i = 0; i < mesh.faces.length; i++) {
+      var f = mesh.faces[i];
+      var nRot = rotateView(f.normal, cosX, sinX, cosY, sinY);
+      var isFront = (nRot.z >= 0);
+
+      // Back faces are kept but faded (see backAlpha) — no pop at t=0.
+
+      var projVerts = new Array(f.verts.length);
+      var zSum = 0;
+      var cx2 = 0;
+      var cy2 = 0;
+
+      for (var j = 0; j < f.verts.length; j++) {
+        var rPt = rotateView(f.verts[j], cosX, sinX, cosY, sinY);
+        var p2 = projectPoint(rPt, cx, cy, scale, fov);
+        projVerts[j] = p2;
+        zSum += rPt.z;
+        cx2 += p2.x;
+        cy2 += p2.y;
+      }
+
+      var count = f.verts.length;
+      var lx2 = cx2 / count;
+      var ly2 = cy2 / count;
+      if (f.label && f.labelPos) {
+        var lpRot = rotateView(f.labelPos, cosX, sinX, cosY, sinY);
+        var lp2 = projectPoint(lpRot, cx, cy, scale, fov);
+        lx2 = lp2.x;
+        ly2 = lp2.y;
+      }
+
+      var shadeN = isFront ? nRot : vScale(nRot, -1);
+      var diff = Math.max(0, vDot(shadeN, LIGHT_DIR));
+      var lightFactor = isFront ? (0.80 + 0.24 * diff) : (0.66 + 0.20 * diff);
+      var baseColor = (faceColorsByPart && f.part && faceColorsByPart[f.part])
+        ? faceColorsByPart[f.part] : f.color;
+
+      drawList.push({
+        projVerts: projVerts,
+        zAvg: zSum / count,
+        lx2: lx2,
+        ly2: ly2,
+        fill: shadeHex(baseColor, lightFactor),
+        alpha: isFront ? 1 : backAlpha,
+        label: f.label,
+        nRotZ: nRot.z,
+        isFront: isFront,
+        strokeEdges: f.strokeEdges,
+        edgeMask: f.edgeMask
+      });
+    }
+
+    // Painter's Algorithm: sort back-to-front (smaller z drawn first)
+    drawList.sort(function (a, b) {
+      return a.zAvg - b.zAvg;
+    });
+
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    for (var d = 0; d < drawList.length; d++) {
+      var item = drawList[d];
+      var pv = item.projVerts;
+      if (pv.length < 3) continue;
+
+      // 1) Fill polygon
+      ctx.beginPath();
+      ctx.moveTo(pv[0].x, pv[0].y);
+      for (var k = 1; k < pv.length; k++) {
+        ctx.lineTo(pv[k].x, pv[k].y);
+      }
+      ctx.closePath();
+
+      if (!noFill && item.alpha > 0) {
+        ctx.globalAlpha = opacity * item.alpha;
+        ctx.fillStyle = item.fill;
+        ctx.fill();
+
+        // Same-colour hairline eliminates subpixel cracks between subdivided patches
+        ctx.strokeStyle = item.fill;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+      }
+
+      // 2) Crisp outer / fold edges only
+      ctx.globalAlpha = 0.94 * item.alpha;
+      ctx.strokeStyle = edgeColor;
+      ctx.lineWidth = edgeWidth;
+
+      if (item.strokeEdges) {
+        ctx.stroke();
+      } else if (item.edgeMask) {
+        for (var e = 0; e < pv.length; e++) {
+          if (item.edgeMask[e]) {
+            var next = (e + 1) % pv.length;
+            ctx.beginPath();
+            ctx.moveTo(pv[e].x, pv[e].y);
+            ctx.lineTo(pv[next].x, pv[next].y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 3) Readable face label
+      if (showFaceLabels && item.label && Math.abs(item.nRotZ) > 0.22) {
+        var fontSize = (options.faceLabelPx != null) ? options.faceLabelPx
+          : Math.max(10, Math.min(14, Math.round(refSize * 0.025)));
+        ctx.globalAlpha = Math.min(0.95, (Math.abs(item.nRotZ) - 0.18) * 1.6) * item.alpha;
+        ctx.font = '600 ' + fontSize + 'px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = item.isFront ? faceLabelFront : faceLabelBack;
+        ctx.fillText(item.label, item.lx2, item.ly2);
+      }
+    }
+
+    // 4) Textbook dimension labels (fade in smoothly as net opens: t > 0.72)
+    if (showDimLabels && u > 0.72 && mesh.dimAnnotations.length > 0) {
+      var dimAlpha = Math.min(1, (u - 0.72) / 0.24);
+      var dimFont = (options.dimLabelPx != null) ? options.dimLabelPx
+        : Math.max(11, Math.min(15, Math.round(refSize * 0.027)));
+      ctx.font = 'italic 700 ' + dimFont + 'px Georgia, "Times New Roman", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (var m = 0; m < mesh.dimAnnotations.length; m++) {
+        var ann = mesh.dimAnnotations[m];
+
+        if (ann.lineFrom && ann.lineTo) {
+          var rFrom = projectPoint(rotateView(ann.lineFrom, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+          var rTo = projectPoint(rotateView(ann.lineTo, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+          ctx.globalAlpha = dimAlpha * 0.85;
+          ctx.strokeStyle = dimLineColor;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(rFrom.x, rFrom.y);
+          ctx.lineTo(rTo.x, rTo.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        var pt = projectPoint(rotateView(ann.pos, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+        var textW = ctx.measureText(ann.text).width;
+        var padX = 6;
+        var padY = 3;
+        var boxW = textW + padX * 2;
+        var boxH = dimFont + padY * 2;
+
+        ctx.globalAlpha = dimAlpha * 0.94;
+        ctx.fillStyle = dimBoxFill;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(pt.x - boxW / 2, pt.y - boxH / 2, boxW, boxH, 6);
+        } else {
+          ctx.rect(pt.x - boxW / 2, pt.y - boxH / 2, boxW, boxH);
+        }
+        ctx.fill();
+        ctx.strokeStyle = dimBoxStroke;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.globalAlpha = dimAlpha;
+        ctx.fillStyle = dimTextColor;
+        ctx.fillText(ann.text, pt.x, pt.y + 0.5);
+      }
+    }
+
+    // 5) v5.7: hidden dashed edges + vertex labels for closed boxes
+    // (preserved from the board's previous 3D renderer). rawFaces carry
+    // the 6 logical faces; an edge is hidden when both adjacent faces
+    // face away from the viewer.
+    if ((options.hiddenEdges || options.vertexLabels) && mesh.rawFaces &&
+        mesh.rawFaces.length === 6 && mesh.rawFaces[0].canonical) {
+      var edgeMap = {};
+      var vertMap = {};
+      for (var rf = 0; rf < mesh.rawFaces.length; rf++) {
+        var raw = mesh.rawFaces[rf];
+        var rn = rotateView(raw.normal, cosX, sinX, cosY, sinY);
+        var rawVisible = rn.z >= 0;
+        for (var vi = 0; vi < raw.verts.length; vi++) {
+          var v0 = raw.verts[vi];
+          var v1 = raw.verts[(vi + 1) % raw.verts.length];
+          var key = [v0, v1].map(function (p) {
+            return p.x.toFixed(3) + ',' + p.y.toFixed(3) + ',' + p.z.toFixed(3);
+          }).sort().join('|');
+          if (!edgeMap[key]) edgeMap[key] = { a: v0, b: v1, anyVisible: rawVisible };
+          else edgeMap[key].anyVisible = edgeMap[key].anyVisible || rawVisible;
+          var vk = v0.x.toFixed(3) + ',' + v0.y.toFixed(3) + ',' + v0.z.toFixed(3);
+          if (!vertMap[vk]) vertMap[vk] = v0;
+        }
+      }
+      if (options.hiddenEdges) {
+        ctx.save();
+        ctx.setLineDash(options.hiddenDash || [6, 5]);
+        ctx.strokeStyle = options.hiddenEdgeColor || '#64748B';
+        ctx.lineWidth = edgeWidth;
+        ctx.globalAlpha = 0.9;
+        Object.keys(edgeMap).forEach(function (k) {
+          var e = edgeMap[k];
+          if (e.anyVisible) return;
+          var pa = projectPoint(rotateView(e.a, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+          var pb = projectPoint(rotateView(e.b, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+          ctx.beginPath();
+          ctx.moveTo(pa.x, pa.y);
+          ctx.lineTo(pb.x, pb.y);
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
+      if (options.vertexLabels) {
+        var verts = Object.keys(vertMap).map(function (k) { return vertMap[k]; });
+        verts.sort(function (a, b) { return (b.y - a.y) || (b.z - a.z) || (a.x - b.x); });
+        var letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        ctx.save();
+        ctx.font = '600 ' + ((options.vertexLabelPx != null) ? options.vertexLabelPx : 13) + 'px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = options.vertexLabelColor || '#B45309';
+        ctx.globalAlpha = 1;
+        verts.forEach(function (v, idx) {
+          var p = projectPoint(rotateView(v, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
+          var dx = p.x - cx, dy = p.y - cy;
+          var len = Math.hypot(dx, dy) || 1;
+          var off = (options.vertexLabelOffset != null) ? options.vertexLabelOffset : 14;
+          ctx.fillText(letters[idx] || ('V' + (idx + 1)), p.x + (dx / len) * off, p.y + (dy / len) * off);
+        });
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  return {
+    SOLIDS: SOLIDS,
+    NETS: NETS,
+    easeInOutCubic: easeInOutCubic,
+    boxFoldAngle: boxFoldAngle,
+    buildMesh: buildMesh,
+    draw: draw,
+    rotateView: rotateView,
+    projectPoint: projectPoint
+  };
+})();
+  // @geo-solids-3d-end
+
+  // Board kind -> engine id. Unknown kinds return null at this mapping
+  // layer (never silently become a cube — vet fix 7).
+  const S3D_ENGINE_KIND = {
+    cube: 'cube', cuboid: 'cuboid', rectPrism: 'rectangular_prism',
+    squarePrism: 'square_prism', cylinder: 'cylinder', cone: 'cone',
+    sphere: 'sphere', hemisphere: 'hemisphere'
+  };
+  // Proportions (geometry units). Prisms lie down like v5.6 but now read
+  // clearly apart: cuboid tall (h=1), rectangular prism a flat slab
+  // (h=0.65, all sides different), square prism with obvious square
+  // ends (b=h=0.75) and its long axis across.
+  const S3D_ENGINE_DIMS = {
+    cube: { l: 1, b: 1, h: 1 },
+    cuboid: { l: 1.5, b: 0.75, h: 1 },
+    rectPrism: { l: 1.6, b: 0.9, h: 0.65 },
+    squarePrism: { l: 1.5, b: 0.75, h: 0.75 },
+    cylinder: { r: 0.5, h: 1.2 },
+    cone: { r: 0.5, h: 1.2 },
+    sphere: { r: 0.5 },
+    hemisphere: { r: 0.5 }
+  };
+  // Auto-fit scale (px per geometry unit, as a multiple of obj.size):
+  // [closed, fully open]. Closed shapes render ~1.0 x size across; open
+  // nets ~2.3 x size across — never tiny, never clipping their bounds.
+  // The scale interpolates geometrically with the eased open amount, so
+  // there is no size jump at any point of the animation.
+  const S3D_ENGINE_SCALE = {
+    cube: [0.60, 0.46], cuboid: [0.51, 0.37], rectPrism: [0.53, 0.36],
+    squarePrism: [0.55, 0.38], cylinder: [0.65, 0.72], cone: [0.77, 0.95],
+    sphere: [0.97, 0.73], hemisphere: [0.97, 0.73]
+  };
+  // Board face-colour keys -> engine part names.
+  const S3D_PART_FOR_FACE = {
+    F: 'Front', B: 'Back', R: 'Right', L: 'Left', T: 'Top', Bo: 'Bottom',
+    side: 'side', top: 'top', bottom: 'bottom', base: 'base',
+    all: 'all', dome: 'dome'
+  };
+  const S3D_FACE_FOR_PART = {
+    Front: 'F', Back: 'B', Right: 'R', Left: 'L', Top: 'T', Bottom: 'Bo',
+    side: 'side', top: 'top', bottom: 'bottom', base: 'base',
+    all: 'all', dome: 'dome'
+  };
+
+  // Resolved engine spec for a board 3D object, or null for unknown kind.
+  function s3dEngineSpec(obj) {
+    if (!obj || !S3D_ENGINE_KIND[obj.kind]) return null;
+    const size = obj.size || 150;
+    const rawT = Math.max(0, Math.min(1, obj.openT || 0));
+    const t = S3D.smooth(rawT); // eased ends, like the old renderer
+    const sc = S3D_ENGINE_SCALE[obj.kind];
+    const scale = size * Math.exp(Math.log(sc[0]) * (1 - t) + Math.log(sc[1]) * t);
+    return {
+      engineKind: S3D_ENGINE_KIND[obj.kind],
+      dims: S3D_ENGINE_DIMS[obj.kind],
+      // Board netIndex is 0-based, engine is 1-based.
+      netIndex: (((obj.netIndex || 0) % 11) + 11) % 11 + 1,
+      t: t,
+      rawT: rawT,
+      rotX: 0.42 + (obj.elevation || 0),
+      rotY: obj.azimuth || 0,
+      scale: scale,
+      size: size
+    };
+  }
+
+  function s3dFaceColorsByPart(obj) {
+    const colors = obj.faceColors || {};
+    const out = {};
+    Object.keys(colors).forEach((name) => {
+      const part = S3D_PART_FOR_FACE[name];
+      if (part && colors[name]) out[part] = colors[name];
+    });
+    return out;
+  }
+
+  // Hit polygons for a 3D shape (shape-local coords): [{name, pts}],
+  // front-most first so the first hit wins. Built from the real engine
+  // mesh projected exactly as drawn, so hit area and selection bounds
+  // always match the picture at any open amount / spin. Memoised on the
+  // object's visual state (bounds are asked for every render).
+  let s3dHitCache = { key: null, polys: [] };
+  function shape3dHitPolys(obj) {
+    const spec = s3dEngineSpec(obj);
+    if (!spec) return [];
+    const key = [obj.kind, spec.size, spec.rawT, spec.netIndex,
+      obj.azimuth || 0, obj.elevation || 0].join('|');
+    if (s3dHitCache.key === key) return s3dHitCache.polys;
+    const mesh = GeoSolids3D.buildMesh(spec.engineKind, spec.t, {
+      netIndex: spec.netIndex, dims: spec.dims
+    });
+    const cosX = Math.cos(spec.rotX), sinX = Math.sin(spec.rotX);
+    const cosY = Math.cos(spec.rotY), sinY = Math.sin(spec.rotY);
+    const polys = mesh.faces.map((f) => {
+      let zSum = 0;
+      const pts = f.verts.map((v) => {
+        const r = GeoSolids3D.rotateView(v, cosX, sinX, cosY, sinY);
+        zSum += r.z;
+        const p = GeoSolids3D.projectPoint(r, 0, 0, spec.scale, 8.5);
+        return [p.x, p.y];
+      });
+      return {
+        name: S3D_FACE_FOR_PART[f.part] || f.part,
+        pts: pts,
+        zAvg: zSum / f.verts.length
+      };
+    });
+    polys.sort((a, b) => b.zAvg - a.zAvg); // closest first
+    s3dHitCache = { key: key, polys: polys };
+    return polys;
   }
 
   function shape3dBounds(obj) {
@@ -6586,303 +7897,56 @@
     return null;
   }
 
-  // ---- Drawing ----
+  // ---- Drawing (v5.7 engine) ----
+  // Draws into the current ctx, already translated to the shape centre
+  // in world coords. themeOverride ('light') is used for PDF export.
+  function drawShape3dEngine(targetCtx, obj, themeOverride, zoom) {
+    const spec = s3dEngineSpec(obj);
+    if (!spec) return;
+    const dark = (themeOverride || currentTheme) === 'dark';
+    const isBox = S3D.isBoxKind(obj.kind);
+    const closed = spec.rawT < 0.02;
+    const selected = !themeOverride && selectedObject &&
+      selectedObject.category === 'shape3d' && selectedObject.id === obj.id;
+    GeoSolids3D.draw(targetCtx, spec.engineKind, spec.t, spec.rotX, spec.rotY, {
+      x: 0, y: 0,
+      size: spec.size,
+      pxScale: spec.scale,
+      netIndex: spec.netIndex,
+      dims: spec.dims,
+      edgeColor: dark ? '#e2e8f0' : '#1e293b',
+      edgeWidth: 1.8 / zoom,
+      faceColorsByPart: s3dFaceColorsByPart(obj),
+      noFill: !!obj.noFill,
+      // Face labels always, except on a selected closed box where the
+      // A/B/C vertex labels take their place (less clutter).
+      showFaceLabels: !(isBox && closed && selected),
+      showDimLabels: true,
+      faceLabelPx: 12 / zoom,
+      dimLabelPx: 13 / zoom,
+      dimBoxFill: dark ? '#1e293b' : '#ffffff',
+      dimBoxStroke: dark ? '#475569' : '#cbd5e1',
+      dimTextColor: dark ? '#f8fafc' : '#0f172a',
+      dimLineColor: dark ? '#e2e8f0' : '#0f172a',
+      faceLabelFront: '#0f172a',
+      faceLabelBack: '#f8fafc',
+      hiddenEdges: isBox && closed,
+      hiddenEdgeColor: dark ? '#94a3b8' : '#64748b',
+      hiddenDash: [6 / zoom, 5 / zoom],
+      vertexLabels: isBox && closed && selected,
+      vertexLabelPx: 13 / zoom,
+      vertexLabelOffset: 14 / zoom,
+      vertexLabelColor: dark ? '#fbbf24' : '#b45309'
+    });
+  }
+
   function drawShape3d(obj) {
     if (!obj || !obj.kind) return;
     ctx.save();
     ctx.translate(obj.x, obj.y);
-    ctx.lineWidth = 2 / viewport.zoom;
     ctx.lineJoin = 'round';
-    if (S3D.isBoxKind(obj.kind)) drawShape3dBox(obj);
-    else if (obj.kind === 'cylinder') drawShape3dCylinder(obj);
-    else if (obj.kind === 'cone') drawShape3dCone(obj);
-    else if (obj.kind === 'sphere') drawShape3dSphere(obj);
-    else if (obj.kind === 'hemisphere') drawShape3dHemisphere(obj);
+    drawShape3dEngine(ctx, obj, null, viewport.zoom);
     ctx.restore();
-  }
-
-  function drawShape3dBox(obj) {
-    const dims = S3D.dimsFor(obj.kind, obj.size);
-    const faces = S3D.boxFaces(dims.hl, dims.hh, dims.hw);
-    const net = S3D.netCells(faces, obj.netIndex || 0);
-    const polys = S3D.boxFacePolygons(faces, net, obj.azimuth || 0, obj.openT || 0, obj.elevation || 0);
-    const t = obj.openT || 0;
-    const colors = obj.faceColors || {};
-    const stroke = currentTheme === 'dark' ? '#e2e8f0' : '#0f172a';
-    // Faces, farthest first.
-    const sorted = polys.slice().sort((a, b) => a.depth - b.depth);
-    for (const p of sorted) {
-      // v4.14: a coloured face keeps its colour when seen from the inside.
-      // Back faces are filled with their colour too — they show through
-      // uncoloured front faces — but they are NOT stroked: their edges are
-      // drawn by the dashed hidden-edge pass below (closed state). Verified
-      // by probe: faces are only back-facing while (nearly) closed; once
-      // the net starts unfolding every face is front-facing.
-      ctx.beginPath();
-      p.pts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]); });
-      ctx.closePath();
-      const fill = colors[p.name];
-      if (fill && !obj.noFill) { ctx.fillStyle = fill; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-      if (!p.visible) continue;
-      ctx.strokeStyle = stroke;
-      ctx.stroke();
-    }
-    // Hidden edges (closed state only): dashed where both adjacent faces hide.
-    if (t < 0.02) {
-      const az = obj.azimuth || 0;
-      const el = obj.elevation || 0;
-      const edgeMap = new Map();
-      faces.forEach((f) => {
-        const vis = S3D.normalVisible(f.normal[0], f.normal[1], f.normal[2], az, el);
-        for (let i = 0; i < 4; i++) {
-          const v0 = f.verts[i], v1 = f.verts[(i + 1) % 4];
-          const key = [v0, v1].map((p) => p.map((n) => n.toFixed(2)).join(',')).sort().join('|');
-          const p0 = S3D.project(v0[0], v0[1], v0[2], az, el);
-          const p1 = S3D.project(v1[0], v1[1], v1[2], az, el);
-          if (!edgeMap.has(key)) edgeMap.set(key, { p0: p0, p1: p1, anyVisible: vis });
-          else edgeMap.get(key).anyVisible = edgeMap.get(key).anyVisible || vis;
-        }
-      });
-      ctx.save();
-      ctx.setLineDash([6 / viewport.zoom, 5 / viewport.zoom]);
-      ctx.strokeStyle = currentTheme === 'dark' ? '#94a3b8' : '#64748b';
-      edgeMap.forEach((e) => {
-        if (e.anyVisible) return;
-        ctx.beginPath();
-        ctx.moveTo(e.p0.x, e.p0.y);
-        ctx.lineTo(e.p1.x, e.p1.y);
-        ctx.stroke();
-      });
-      ctx.restore();
-      // Vertex labels (A, B, C…) — only while the shape is selected, so the
-      // board stays clean. Labels stay on the same physical corner as it spins.
-      if (selectedObject && selectedObject.category === 'shape3d' && selectedObject.id === obj.id) {
-        const seen = new Map();
-        faces.forEach((f) => {
-          f.verts.forEach((v) => {
-            const key = v.map((n) => n.toFixed(2)).join(',');
-            if (!seen.has(key)) seen.set(key, v);
-          });
-        });
-        const verts = Array.from(seen.values());
-        verts.sort((a, b) => (b[1] - a[1]) || (b[2] - a[2]) || (b[0] - a[0]));
-        const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-        ctx.save();
-        ctx.font = '600 ' + (13 / viewport.zoom) + 'px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = currentTheme === 'dark' ? '#fbbf24' : '#b45309';
-        verts.forEach((v, i) => {
-          const p = S3D.project(v[0], v[1], v[2], az, el);
-          const len = Math.hypot(p.x, p.y) || 1;
-          const off = 14 / viewport.zoom;
-          ctx.fillText(letters[i] || ('V' + (i + 1)), p.x + (p.x / len) * off, p.y + (p.y / len) * off);
-        });
-        ctx.restore();
-      }
-    }
-  }
-
-  function drawShape3dCylinder(obj) {
-    const g = s3dCylGeom(obj);
-    const colors = obj.faceColors || {};
-    const stroke = currentTheme === 'dark' ? '#e2e8f0' : '#0f172a';
-    // v4.15: the side is two panels split by a front slit (video: the
-    // sheet unrolls from a slit at the front centre into a C-shape, then
-    // flattens). The slit is 0 when closed and when fully open, widest
-    // mid-open. Each panel is clipped to its own rect so the top-ellipse
-    // cutout (evenodd) stays exact — the side colour never shows through
-    // the top face. The sheet itself is the rectangle y in [-h/2, h/2]
-    // (v4.14 filled topY..botY, which stretched the coloured side into
-    // the circles' travel zones).
-    const halfSlit = g.slit / 2;
-    if (colors.side && !obj.noFill) {
-      ctx.fillStyle = colors.side;
-      ctx.globalAlpha = 0.85;
-      const panels = [[-g.w / 2, -halfSlit], [halfSlit, g.w / 2]];
-      for (const [x0, x1] of panels) {
-        if (x1 - x0 <= 0) continue;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(x0, -g.h / 2, x1 - x0, g.h);
-        ctx.clip();
-        ctx.beginPath();
-        ctx.rect(-g.w / 2, -g.h / 2, g.w, g.h);
-        ctx.ellipse(0, g.topY, g.eRx, g.eRy, 0, 0, Math.PI * 2, true);
-        ctx.fill('evenodd');
-        ctx.restore();
-      }
-      ctx.globalAlpha = 1;
-    }
-    // v4.15: the rectangle's edges — left/right sides between -h/2 and
-    // +h/2 (NOT topY..botY: the old sides ran past the rectangle into
-    // the circles, up to their centres), top/bottom edges split around
-    // the travelling circles (g.topEdge / g.botEdge), and the slit edges
-    // clipped to the sheet visible between the two faces (g.slitY0/Y1).
-    // At t = 0 the edges are empty (closed cylinder unchanged); at
-    // t = 1 they are the full rectangle with both circles tangent at
-    // the midpoints of its top and bottom edges.
-    ctx.strokeStyle = stroke;
-    ctx.beginPath();
-    ctx.moveTo(-g.w / 2, -g.h / 2); ctx.lineTo(-g.w / 2, g.h / 2);
-    ctx.moveTo(g.w / 2, -g.h / 2); ctx.lineTo(g.w / 2, g.h / 2);
-    for (const [x0, x1] of g.topEdge) { ctx.moveTo(x0, -g.h / 2); ctx.lineTo(x1, -g.h / 2); }
-    for (const [x0, x1] of g.botEdge) { ctx.moveTo(x0, g.h / 2); ctx.lineTo(x1, g.h / 2); }
-    if (g.slitY0 !== null && g.slitY1 !== null) {
-      ctx.moveTo(-halfSlit, g.slitY0); ctx.lineTo(-halfSlit, g.slitY1);
-      ctx.moveTo(halfSlit, g.slitY0); ctx.lineTo(halfSlit, g.slitY1);
-    }
-    ctx.stroke();
-    // Top ellipse -> circle (moves up to its net spot)
-    ctx.beginPath();
-    ctx.ellipse(0, g.topY, g.eRx, g.eRy, 0, 0, Math.PI * 2);
-    if (colors.top && !obj.noFill) { ctx.fillStyle = colors.top; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-    // v4.14: bottom circle detaches FIRST (video) — it flips to face-on
-    // and travels out on the faster easing, so it is a full circle by
-    // ~40% open instead of a growing arc that only completes at the end.
-    ctx.beginPath();
-    ctx.ellipse(0, g.botY, g.eRxB, g.eRyB, 0, 0, Math.PI * (1 + g.tb));
-    if (g.tb > 0.95 && colors.bottom && !obj.noFill) { ctx.fillStyle = colors.bottom; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-  }
-
-  function drawShape3dCone(obj) {
-    const g = s3dConeGeom(obj);
-    const colors = obj.faceColors || {};
-    const stroke = currentTheme === 'dark' ? '#e2e8f0' : '#0f172a';
-    const t = g.t;
-    const RX = g.r * S3D_RX, RY = g.r * S3D_RY;
-    const beta = g.beta;
-    const apexX = g.apexX, apexY = g.apexY;
-    const span = g.theta * t;
-    const aMid = Math.PI / 2;
-    // v4.14 (video: mathmarvels cone net) — a real peel, not a cross-fade:
-    // a slit opens at the front centre and the surface peels apart
-    // symmetrically. The remaining surface is one fan: apex, slit edges,
-    // and the long way around the base rim. The sector (the unrolled
-    // surface) grows down from the FIXED apex; the base circle stays on
-    // the centre line, tangent to the sector arc's midpoint.
-    //
-    // 1. Sector fill. The sector is wider than the slit, so its fill is
-    // clipped to (sector XOR fan): the part inside the remaining surface
-    // is left to the fan's fill, so the same colour never double-paints
-    // (0.85 over 0.85 would go visibly darker).
-    if (t > 0.001) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(apexX, apexY);
-      ctx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-      ctx.closePath();
-      ctx.moveTo(apexX, apexY);
-      ctx.lineTo(g.slitL.x, g.slitL.y);
-      ctx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI / 2 - beta + Math.PI * 2, false);
-      ctx.lineTo(apexX, apexY);
-      ctx.closePath();
-      ctx.clip('evenodd');
-      ctx.beginPath();
-      ctx.moveTo(apexX, apexY);
-      ctx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-      ctx.closePath();
-      if (colors.side && !obj.noFill) { ctx.fillStyle = colors.side; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-      ctx.restore();
-    }
-    // 2. Remaining surface (fan) fill.
-    ctx.beginPath();
-    ctx.moveTo(apexX, apexY);
-    ctx.lineTo(g.slitL.x, g.slitL.y);
-    ctx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI / 2 - beta + Math.PI * 2, false);
-    ctx.lineTo(apexX, apexY);
-    ctx.closePath();
-    if (colors.side && !obj.noFill) { ctx.fillStyle = colors.side; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    // 3. Outlines: slant edges (while the slit has not reached the sides)
-    // and the front rim arc portions. v4.15: the 3D slit edges are NOT
-    // stroked — the sector radii in step 4 ARE the slit edges (as in the
-    // video: one pair of peel lines, not two). Stroking both pairs made
-    // a spiky fan mid-open and a stray thin spike at the apex near fully
-    // open, when the slit edges swing back together at the back. The
-    // fan's fill still uses the 3D slit, so a coloured side is
-    // unaffected; only the extra outline is gone.
-    ctx.strokeStyle = stroke;
-    ctx.beginPath();
-    if (beta < Math.PI / 2) {
-      ctx.moveTo(apexX, apexY); ctx.lineTo(-RX, g.h / 2);
-      ctx.moveTo(apexX, apexY); ctx.lineTo(RX, g.h / 2);
-      ctx.moveTo(g.slitL.x, g.slitL.y);
-      ctx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI, false);
-      ctx.moveTo(g.slitR.x, g.slitR.y);
-      ctx.ellipse(0, g.h / 2, RX, RY, 0, 0, Math.PI / 2 - beta, false);
-    }
-    ctx.stroke();
-    // 4. Sector outline: radii (these ARE the slit edges — the one pair
-    // of peel lines, as in the video) + arc.
-    if (t > 0.001) {
-      ctx.beginPath();
-      ctx.moveTo(apexX, apexY);
-      ctx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-      ctx.closePath();
-      ctx.strokeStyle = stroke;
-      ctx.stroke();
-    }
-    // 5. Base circle — tangent to the sector arc's midpoint at every step,
-    // fading in as the slit opens so the closed cone looks as before.
-    if (g.circleAlpha > 0) {
-      ctx.save();
-      ctx.globalAlpha = g.circleAlpha;
-      ctx.beginPath();
-      ctx.ellipse(g.baseCx, g.baseCy, g.baseRx, g.baseRy, 0, 0, Math.PI * 2);
-      if (colors.base && !obj.noFill) { ctx.fillStyle = colors.base; ctx.globalAlpha = g.circleAlpha * 0.85; ctx.fill(); ctx.globalAlpha = g.circleAlpha; }
-      ctx.strokeStyle = stroke;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
-  function drawShape3dSphere(obj) {
-    const r = S3D.dimsFor('sphere', obj.size).r;
-    const colors = obj.faceColors || {};
-    const stroke = currentTheme === 'dark' ? '#e2e8f0' : '#0f172a';
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    if (colors.all) { ctx.fillStyle = colors.all; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-    // Equator + meridian (thin, schematic)
-    ctx.save();
-    ctx.strokeStyle = stroke;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = 1 / viewport.zoom;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r, r * 0.35, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r * 0.35, r, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawShape3dHemisphere(obj) {
-    const r = S3D.dimsFor('hemisphere', obj.size).r;
-    const colors = obj.faceColors || {};
-    const stroke = currentTheme === 'dark' ? '#e2e8f0' : '#0f172a';
-    // Base (flat face): lower half-ellipse
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r, r * 0.35, 0, 0, Math.PI);
-    ctx.closePath();
-    if (colors.base) { ctx.fillStyle = colors.base; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r, r * 0.35, 0, 0, Math.PI);
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-    // Dome: upper semicircle
-    ctx.beginPath();
-    ctx.arc(0, 0, r, Math.PI, Math.PI * 2);
-    ctx.closePath();
-    if (colors.dome) { ctx.fillStyle = colors.dome; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
   }
 
   // ---- Creation / duplication ----
@@ -6912,7 +7976,7 @@
     const obj = {
       id: uid('s3d'), kind: kind,
       x: Math.round(centre.x), y: Math.round(centre.y),
-      size: 150, azimuth: 0.6, elevation: 0, openT: 0, netIndex: 0,
+      size: 150, azimuth: -0.58, elevation: 0, openT: 0, netIndex: 0,
       faceColors: {}, rotation: 0
     };
     board.shapes3d = board.shapes3d || [];
@@ -6971,17 +8035,13 @@
     const sel = selectedObject && selectedObject.category === 'shape3d'
       ? findObject('shape3d', selectedObject.id) : null;
     if (!sel || !isTeacher()) { el.style.display = 'none'; return; }
-    const openable = S3D.isOpenable(sel.kind);
     const isBox = S3D.isBoxKind(sel.kind);
     let html = '';
-    if (openable) {
-      const pct = Math.round((sel.openT || 0) * 100);
-      html += '<label style="display:flex;align-items:center;gap:6px;white-space:nowrap;">Open ' +
-        '<input type="range" id="s3dOpenSlider" min="0" max="100" step="1" value="' + pct + '" style="width:120px;accent-color:#2563eb;">' +
-        '<span id="s3dOpenReadout">' + pct + '%</span></label>';
-    } else {
-      html += '<span style="white-space:nowrap;">' + S3D_KIND_LABELS[sel.kind] + ' cannot be unfolded into a flat net.</span>';
-    }
+    // v5.7: every solid opens now — sphere/hemisphere peel into gores.
+    const pct = Math.round((sel.openT || 0) * 100);
+    html += '<label style="display:flex;align-items:center;gap:6px;white-space:nowrap;">Open ' +
+      '<input type="range" id="s3dOpenSlider" min="0" max="100" step="1" value="' + pct + '" style="width:120px;accent-color:#2563eb;">' +
+      '<span id="s3dOpenReadout">' + pct + '%</span></label>';
     html += '<span style="display:flex;align-items:center;gap:4px;">' +
       S3D_FILL_COLORS.map((c) => {
         const armed = s3dFillColor === c;
@@ -7323,7 +8383,7 @@
     if (e.target === canvas) { e.preventDefault(); e.stopPropagation(); }
   }
 
-  // ---- Net picker (cube / cuboid / prisms: all 11 nets) ----
+  // ---- Net picker (cube: all 11 nets; cuboid/prisms: 11 patterns) ----
   function openShape3dNetPicker(obj) {
     closeShape3dNetPicker();
     const el = document.createElement('div');
@@ -7340,28 +8400,36 @@
     el.style.maxWidth = '92vw';
     el.style.maxHeight = '70vh';
     el.style.overflow = 'auto';
-    const dims = S3D.dimsFor(obj.kind, obj.size);
-    const faces = S3D.boxFaces(dims.hl, dims.hh, dims.hw);
+    const spec = s3dEngineSpec(obj);
     let html = '<div style="font-weight:700;margin-bottom:6px;">Choose a net — ' + S3D_KIND_LABELS[obj.kind] + '</div>';
+    if (obj.kind === 'cuboid' || obj.kind === 'rectPrism') {
+      // Honest labelling: 11 patterns are shown; a cuboid with all sides
+      // different has 54 distinct nets in total.
+      html += '<div style="margin-bottom:6px;opacity:0.8;">11 net patterns (a cuboid has 54 nets in total)</div>';
+    } else if (obj.kind === 'squarePrism') {
+      html += '<div style="margin-bottom:6px;opacity:0.8;">11 net patterns</div>';
+    }
     html += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">';
-    S3D.NETS.forEach((net, idx) => {
-      const cells = S3D.netCells(faces, idx).cells;
-      // Mini SVG thumbnail of the net (face cells as squares/rects).
+    GeoSolids3D.NETS.forEach((net, idx) => {
+      // Mini SVG thumbnail from the engine mesh at t=1 (flat net), so the
+      // picture always matches what the board will draw.
+      const mesh = GeoSolids3D.buildMesh(spec.engineKind, 1, { netIndex: idx + 1, dims: spec.dims });
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      cells.forEach((c) => {
-        minX = Math.min(minX, c.x); minY = Math.min(minY, c.y);
-        maxX = Math.max(maxX, c.x + c.w); maxY = Math.max(maxY, c.y + c.h);
-      });
+      mesh.rawFaces.forEach((f) => f.verts.forEach((v) => {
+        minX = Math.min(minX, v.x); minY = Math.min(minY, v.y);
+        maxX = Math.max(maxX, v.x); maxY = Math.max(maxY, v.y);
+      }));
       const W = 84, H = 64;
       const sc = Math.min(W / (maxX - minX), H / (maxY - minY));
       const ox = (W - (maxX - minX) * sc) / 2 - minX * sc;
       const oy = (H - (maxY - minY) * sc) / 2 - minY * sc;
       let svg = '<svg width="' + W + '" height="' + H + '" style="background:' +
         (currentTheme === 'dark' ? '#0f172a' : '#f1f5f9') + ';border-radius:6px;">';
-      cells.forEach((c) => {
-        svg += '<rect x="' + (c.x * sc + ox).toFixed(1) + '" y="' + (c.y * sc + oy).toFixed(1) +
-          '" width="' + (c.w * sc).toFixed(1) + '" height="' + (c.h * sc).toFixed(1) +
-          '" fill="' + (obj.noFill ? 'none' : ((obj.faceColors || {})[c.face] || (currentTheme === 'dark' ? '#334155' : '#e2e8f0'))) +
+      mesh.rawFaces.forEach((f) => {
+        const pts = f.verts.map((v) => (v.x * sc + ox).toFixed(1) + ',' + (H - (v.y * sc + oy)).toFixed(1)).join(' ');
+        const faceName = S3D_FACE_FOR_PART[f.part];
+        svg += '<polygon points="' + pts + '" fill="' +
+          (obj.noFill ? 'none' : ((obj.faceColors || {})[faceName] || f.color)) +
           '" stroke="' + (currentTheme === 'dark' ? '#e2e8f0' : '#0f172a') + '" stroke-width="1"/>';
       });
       svg += '</svg>';
@@ -7369,7 +8437,7 @@
       html += '<button type="button" data-s3d-net="' + idx + '" style="cursor:pointer;padding:6px;border-radius:8px;border:' +
         (active ? '2px solid #2563eb' : '1px solid #94a3b8') + ';background:' +
         (currentTheme === 'dark' ? '#1e293b' : '#ffffff') + ';color:inherit;">' + svg +
-        '<div style="margin-top:4px;font-weight:600;">' + net.type + '</div></button>';
+        '<div style="margin-top:4px;font-weight:600;">' + (idx + 1) + ' · ' + net.family + '</div></button>';
     });
     html += '</div><div style="margin-top:8px;text-align:right;"><button type="button" id="s3dNetClose" style="cursor:pointer;">Close</button></div>';
     el.innerHTML = html;
@@ -8811,172 +9879,12 @@
   // Helper to draw 3D shapes into any 2D context (for Frames-only PDF export)
   function drawShape3dOnContext(targetCtx, obj) {
     if (!obj || !obj.kind) return;
-    const prevCtx = ctx;
-    const prevTheme = currentTheme;
-    const prevZoom = viewport.zoom;
-    try {
-      // Render in printable light theme for PDF pages
-      currentTheme = 'light';
-      viewport.zoom = 1;
-      targetCtx.save();
-      targetCtx.translate(obj.x, obj.y);
-      targetCtx.lineWidth = 2;
-      targetCtx.lineJoin = 'round';
-      if (S3D.isBoxKind(obj.kind)) {
-        const dims = S3D.dimsFor(obj.kind, obj.size);
-        const faces = S3D.boxFaces(dims.hl, dims.hh, dims.hw);
-        const net = S3D.netCells(faces, obj.netIndex || 0);
-        const polys = S3D.boxFacePolygons(faces, net, obj.azimuth || 0, obj.openT || 0, obj.elevation || 0);
-        const colors = obj.faceColors || {};
-        const sorted = polys.slice().sort((a, b) => a.depth - b.depth);
-        for (const p of sorted) {
-          // v4.14: back faces are filled with their colour too (same rule
-          // as the on-screen draw — a coloured face keeps its colour when
-          // seen from the inside). Not stroked; the PDF has no dashed
-          // hidden-edge pass, so a back face's outline comes from the
-          // front faces drawn over it.
-          targetCtx.beginPath();
-          p.pts.forEach((pt, i) => { if (i === 0) targetCtx.moveTo(pt[0], pt[1]); else targetCtx.lineTo(pt[0], pt[1]); });
-          targetCtx.closePath();
-          const fill = colors[p.name];
-          if (fill && !obj.noFill) { targetCtx.fillStyle = fill; targetCtx.globalAlpha = 0.85; targetCtx.fill(); targetCtx.globalAlpha = 1; }
-          if (!p.visible) continue;
-          targetCtx.strokeStyle = '#0f172a';
-          targetCtx.stroke();
-        }
-      } else if (obj.kind === 'cylinder') {
-        const g = s3dCylGeom(obj);
-        const colors = obj.faceColors || {};
-        // v4.14: same two-panel front-slit side as the on-screen draw.
-        // v4.15: same rectangle edges as the on-screen draw (sides
-        // -h/2..h/2, top/bottom edges split around the circles, slit
-        // clipped between the faces) — the PDF used to show the same
-        // two bare vertical lines instead of a rectangle.
-        const halfSlit = g.slit / 2;
-        if (colors.side && !obj.noFill) {
-          targetCtx.fillStyle = colors.side;
-          targetCtx.globalAlpha = 0.85;
-          const panels = [[-g.w / 2, -halfSlit], [halfSlit, g.w / 2]];
-          for (const [x0, x1] of panels) {
-            if (x1 - x0 <= 0) continue;
-            targetCtx.save();
-            targetCtx.beginPath();
-            targetCtx.rect(x0, -g.h / 2, x1 - x0, g.h);
-            targetCtx.clip();
-            targetCtx.beginPath();
-            targetCtx.rect(-g.w / 2, -g.h / 2, g.w, g.h);
-            targetCtx.ellipse(0, g.topY, g.eRx, g.eRy, 0, 0, Math.PI * 2, true);
-            targetCtx.fill('evenodd');
-            targetCtx.restore();
-          }
-          targetCtx.globalAlpha = 1;
-        }
-        targetCtx.strokeStyle = '#0f172a';
-        targetCtx.beginPath();
-        targetCtx.moveTo(-g.w / 2, -g.h / 2); targetCtx.lineTo(-g.w / 2, g.h / 2);
-        targetCtx.moveTo(g.w / 2, -g.h / 2); targetCtx.lineTo(g.w / 2, g.h / 2);
-        for (const [x0, x1] of g.topEdge) { targetCtx.moveTo(x0, -g.h / 2); targetCtx.lineTo(x1, -g.h / 2); }
-        for (const [x0, x1] of g.botEdge) { targetCtx.moveTo(x0, g.h / 2); targetCtx.lineTo(x1, g.h / 2); }
-        if (g.slitY0 !== null && g.slitY1 !== null) {
-          targetCtx.moveTo(-halfSlit, g.slitY0); targetCtx.lineTo(-halfSlit, g.slitY1);
-          targetCtx.moveTo(halfSlit, g.slitY0); targetCtx.lineTo(halfSlit, g.slitY1);
-        }
-        targetCtx.stroke();
-        targetCtx.beginPath();
-        targetCtx.ellipse(0, g.topY, g.eRx, g.eRy, 0, 0, Math.PI * 2);
-        if (colors.top && !obj.noFill) { targetCtx.fillStyle = colors.top; targetCtx.globalAlpha = 0.85; targetCtx.fill(); targetCtx.globalAlpha = 1; }
-        targetCtx.stroke();
-        targetCtx.beginPath();
-        targetCtx.ellipse(0, g.botY, g.eRxB, g.eRyB, 0, 0, Math.PI * (1 + g.tb));
-        if (g.tb > 0.95 && colors.bottom && !obj.noFill) { targetCtx.fillStyle = colors.bottom; targetCtx.globalAlpha = 0.85; targetCtx.fill(); targetCtx.globalAlpha = 1; }
-        targetCtx.stroke();
-      } else if (obj.kind === 'cone') {
-        // v4.14: full mirror of the on-screen peel (fixed apex, slit fan,
-        // sector, tangent base circle) — the PDF used to draw only the
-        // closed outline and ignored the opening and the colours.
-        const g = s3dConeGeom(obj);
-        const colors = obj.faceColors || {};
-        const RX = g.r * S3D_RX, RY = g.r * S3D_RY;
-        const beta = g.beta;
-        const apexX = g.apexX, apexY = g.apexY;
-        const span = g.theta * g.t;
-        const aMid = Math.PI / 2;
-        const fillSide = colors.side && !obj.noFill;
-        // 1. Sector fill, clipped to (sector XOR fan).
-        if (g.t > 0.001) {
-          targetCtx.save();
-          targetCtx.beginPath();
-          targetCtx.moveTo(apexX, apexY);
-          targetCtx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-          targetCtx.closePath();
-          targetCtx.moveTo(apexX, apexY);
-          targetCtx.lineTo(g.slitL.x, g.slitL.y);
-          targetCtx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI / 2 - beta + Math.PI * 2, false);
-          targetCtx.lineTo(apexX, apexY);
-          targetCtx.closePath();
-          targetCtx.clip('evenodd');
-          targetCtx.beginPath();
-          targetCtx.moveTo(apexX, apexY);
-          targetCtx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-          targetCtx.closePath();
-          if (fillSide) { targetCtx.fillStyle = colors.side; targetCtx.globalAlpha = 0.85; targetCtx.fill(); targetCtx.globalAlpha = 1; }
-          targetCtx.restore();
-        }
-        // 2. Remaining surface (fan) fill.
-        targetCtx.beginPath();
-        targetCtx.moveTo(apexX, apexY);
-        targetCtx.lineTo(g.slitL.x, g.slitL.y);
-        targetCtx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI / 2 - beta + Math.PI * 2, false);
-        targetCtx.lineTo(apexX, apexY);
-        targetCtx.closePath();
-        if (fillSide) { targetCtx.fillStyle = colors.side; targetCtx.globalAlpha = 0.85; targetCtx.fill(); targetCtx.globalAlpha = 1; }
-        // 3. Outlines. v4.15: the 3D slit edges are NOT stroked (same
-        // reason as the on-screen draw — the sector radii in step 4 ARE
-        // the slit edges, one pair of peel lines as in the video).
-        targetCtx.strokeStyle = '#0f172a';
-        targetCtx.beginPath();
-        if (beta < Math.PI / 2) {
-          targetCtx.moveTo(apexX, apexY); targetCtx.lineTo(-RX, g.h / 2);
-          targetCtx.moveTo(apexX, apexY); targetCtx.lineTo(RX, g.h / 2);
-          targetCtx.moveTo(g.slitL.x, g.slitL.y);
-          targetCtx.ellipse(0, g.h / 2, RX, RY, 0, Math.PI / 2 + beta, Math.PI, false);
-          targetCtx.moveTo(g.slitR.x, g.slitR.y);
-          targetCtx.ellipse(0, g.h / 2, RX, RY, 0, 0, Math.PI / 2 - beta, false);
-        }
-        targetCtx.stroke();
-        // 4. Sector outline.
-        if (g.t > 0.001) {
-          targetCtx.beginPath();
-          targetCtx.moveTo(apexX, apexY);
-          targetCtx.arc(apexX, apexY, g.s, aMid - span / 2, aMid + span / 2);
-          targetCtx.closePath();
-          targetCtx.stroke();
-        }
-        // 5. Base circle.
-        if (g.circleAlpha > 0) {
-          targetCtx.save();
-          targetCtx.globalAlpha = g.circleAlpha;
-          targetCtx.beginPath();
-          targetCtx.ellipse(g.baseCx, g.baseCy, g.baseRx, g.baseRy, 0, 0, Math.PI * 2);
-          if (colors.base && !obj.noFill) { targetCtx.fillStyle = colors.base; targetCtx.globalAlpha = g.circleAlpha * 0.85; targetCtx.fill(); targetCtx.globalAlpha = g.circleAlpha; }
-          targetCtx.stroke();
-          targetCtx.restore();
-        }
-      } else if (obj.kind === 'sphere' || obj.kind === 'hemisphere') {
-        const r = S3D.dimsFor(obj.kind, obj.size).r;
-        targetCtx.strokeStyle = '#0f172a';
-        targetCtx.beginPath();
-        targetCtx.arc(0, 0, r, obj.kind === 'hemisphere' ? Math.PI : 0, Math.PI * 2);
-        targetCtx.stroke();
-        targetCtx.beginPath();
-        targetCtx.ellipse(0, 0, r, r * 0.35, 0, 0, Math.PI * 2);
-        targetCtx.stroke();
-      }
-      targetCtx.restore();
-    } finally {
-      currentTheme = prevTheme;
-      viewport.zoom = prevZoom;
-    }
+    // v5.7: same engine as on screen, printable light theme.
+    targetCtx.save();
+    targetCtx.translate(obj.x, obj.y);
+    targetCtx.lineJoin = 'round';
+    drawShape3dEngine(targetCtx, obj, 'light', 1);
+    targetCtx.restore();
   }
 
   function toggleShortcutsModal() {

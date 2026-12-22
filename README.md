@@ -1,4 +1,11 @@
-# Geo Board — Geometry Whiteboard v5.6
+# Geo Board — Geometry Whiteboard v5.7
+
+## v5.7 — what is new (new 3D solids engine, 2026-12-22)
+1. **All 8 solids now open and close with a true fold/unfold animation** — cube, cuboid, rectangular prism, square prism, cylinder, cone, sphere and hemisphere. Drag the Open slider under a selected shape; drag the shape itself to spin/tilt it closed, half-open or fully open. Students see the same state live.
+2. **Cube: all 11 nets.** Cuboid and prisms: 11 net patterns to choose from (the picker says so honestly — a cuboid with all sides different has 54 nets in total). Cylinder unrolls to the exact 2πr rectangle with both circles; cone opens to its exact sector; sphere/hemisphere peel open into gores (they could not open before).
+3. **Face labels and dimension labels** (Front/Top/Base, l/b/h, r, 2πr, sector angle) appear as the net opens. Your own face colours and the wireframe (✕) button still work; hidden dashed edges and A–H vertex labels still show on a selected closed box.
+4. **Rectangular and square prisms look different now** — rectangular prism is a flat slab, square prism has obvious square ends, cuboid stands taller. Shapes auto-fit: closed shapes are a good size and open nets never clip.
+5. **Only 3D shapes changed.** Tools, instruments, lasso, frames, class tabs, sync, cloud save and teacher password work exactly as before; `sync.js` is byte-identical. Saved boards keep working (old nets 8–11, which never folded correctly, now show the correct nets).
 
 ## v5.6 — what is new (Rahul's list, 2026-12-20)
 1. **Compass rotation knob stays close** — the green swing knob now sits a fixed short distance just beyond the pencil tip, at any radius, instead of floating far below the compass. Dragging it sweeps the arc exactly as before.
