@@ -622,8 +622,12 @@
     document.body.setAttribute('data-theme', currentTheme);
     const btn = document.getElementById('btnThemeToggle');
     if (btn) {
-      btn.textContent = currentTheme === 'dark' ? '☀' : '☾';
-      btn.title = currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+      // v6.2: moon in dark mode, sun in light mode; keep icon+label
+      // spans (textContent used to wipe them, leaving a tiny glyph).
+      btn.innerHTML = '<span class="act-ico">' +
+        (currentTheme === 'dark' ? '🌙' : '☀️') +
+        '</span><span class="act-label">Theme</span>';
+      btn.title = currentTheme === 'dark' ? 'Dark theme — tap for light' : 'Light theme — tap for dark';
     }
     updateCursorStyle(); // v4.8: the pen dot colour follows the theme
     updateInkSwatch(); // v5.5: first swatch shows its true writing colour
@@ -1884,6 +1888,11 @@
     // were tested first, so writing over a cylinder stole the click and the
     // shape's toolbar + handles never appeared. Trade-off: a stroke lying
     // exactly on a shape is now reached by marquee-select or the eraser.
+    // v6.2: volume demo box — clicking it selects its 3D shape, so
+    // Delete / toolbar work (before, clicks on the box hit nothing).
+    const volObj = volumeBoxHit(wx, wy);
+    if (volObj) return { category: 'shape3d', id: volObj.id, obj: volObj };
+
     // 3D shapes — face-polygon hit test, top-most first
     for (let i = (board.shapes3d || []).length - 1; i >= 0; i--) {
       const s3 = board.shapes3d[i];
@@ -2663,44 +2672,50 @@
     ctx.restore();
   }
 
-  // v6.1 perimeter unroll (rotated frame): boundary pieces peel off
-  // side by side and straighten into one line below the shape; each
-  // piece keeps its side colour and length label, total marked.
+  // v6.2 perimeter unroll (rotated frame): the shape itself opens
+  // step by step — each side hinges open one by one (wire-frame
+  // unfolding) until all sides lie in one straight line. Colours,
+  // length labels and total retained; circle arc straightens too.
   function drawGeo2dUnroll(sh, t) {
-    const layout = GEO2D.unrollLayout(sh, t);
-    const totalPx = layout.totalCm * GEO2D.PX;
-    const cx = sh.x + sh.w / 2;
-    const ly = sh.y + sh.h + 44;
-    const lx = cx - totalPx / 2;
+    const layout = GEO2D.unrollHingeLayout(sh, t);
     ctx.save();
-    ctx.lineCap = 'butt';
-    // faint full-length guide + end ticks
-    ctx.strokeStyle = currentTheme === 'dark' ? '#475569' : '#cbd5e1';
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + totalPx, ly); ctx.stroke();
-    ctx.lineWidth = 2.5;
-    [lx, lx + totalPx].forEach((tx) => {
-      ctx.beginPath(); ctx.moveTo(tx, ly - 9); ctx.lineTo(tx, ly + 9); ctx.stroke();
-    });
-    layout.pieces.forEach((item) => {
-      if (item.shownCm <= 0) return;
-      const color = GEO2D_SIDE_COLORS[item.piece.colorIndex % GEO2D_SIDE_COLORS.length];
-      const x0 = lx + item.startCm * GEO2D.PX;
-      const x1 = x0 + item.shownCm * GEO2D.PX;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (layout.circle && t < 1) {
+      ctx.strokeStyle = GEO2D_SIDE_COLORS[0];
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(layout.arc.cx, layout.arc.cy, layout.arc.r,
+        layout.arc.start, layout.arc.end);
+      ctx.stroke();
+    }
+    layout.segments.forEach((seg) => {
+      const color = GEO2D_SIDE_COLORS[seg.colorIndex % GEO2D_SIDE_COLORS.length];
       ctx.strokeStyle = color;
       ctx.lineWidth = 7;
-      ctx.beginPath(); ctx.moveTo(x0, ly); ctx.lineTo(x1, ly); ctx.stroke();
-      // joint tick between pieces
-      ctx.strokeStyle = currentTheme === 'dark' ? '#0f172a' : '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(x0, ly - 8); ctx.lineTo(x0, ly + 8); ctx.stroke();
-      if (item.shownCm >= item.piece.lenCm - 1e-9) {
-        geo2dLabel(item.piece.label + ' cm', (x0 + x1) / 2, ly - 20, 13, color);
+      ctx.beginPath(); ctx.moveTo(seg.x1, seg.y1); ctx.lineTo(seg.x2, seg.y2); ctx.stroke();
+      // hinge dot at each joint
+      ctx.fillStyle = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
+      ctx.beginPath(); ctx.arc(seg.x1, seg.y1, 4, 0, Math.PI * 2); ctx.fill();
+      if (seg.opened >= 0.999 || t >= 1) {
+        const mx = (seg.x1 + seg.x2) / 2, my = (seg.y1 + seg.y2) / 2;
+        const dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
+        const dl = Math.hypot(dx, dy) || 1;
+        geo2dLabel(seg.label + ' cm', mx - dy / dl * 20, my + dx / dl * 20, 13, color);
       }
     });
-    const shownCm = layout.pieces.reduce((a, i) => a + i.shownCm, 0);
-    geo2dLabel('straight line = ' + GEO2D.fmt(shownCm) + ' cm of ' +
-      GEO2D.fmt(layout.totalCm) + ' cm', cx, ly + 24, 14);
+    const last = layout.segments[layout.segments.length - 1];
+    if (last) {
+      ctx.fillStyle = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
+      ctx.beginPath(); ctx.arc(last.x2, last.y2, 4, 0, Math.PI * 2); ctx.fill();
+    }
+    if (t >= 1) {
+      const first = layout.segments[0];
+      if (first && last) {
+        geo2dLabel('straight line = ' + GEO2D.fmt(layout.totalCm) + ' cm',
+          (first.x1 + last.x2) / 2, Math.max(first.y1, last.y2) + 30, 14);
+      }
+    }
     ctx.restore();
   }
 
@@ -5015,6 +5030,11 @@
       // v4.10: 3D fill mode — a colour is armed from the floating 3D toolbar;
       // tapping a 3D face fills that face instead of moving the shape.
       // The colour stays armed so several faces can be coloured in a row.
+      // v6.2: ✕ on the volume demo box closes it (synced to students)
+      if (isTeacher()) {
+        const volCloseObj = volumeCloseHit(wx, wy);
+        if (volCloseObj) { closeVolumeScene(volCloseObj); return; }
+      }
       if (s3dFillColor) {
         const face = hitShape3dFaceAt(wx, wy);
         if (face) {
@@ -6457,7 +6477,6 @@
         else if (k === 'l') { switchTab('pen'); selectPenSubTool('laser'); }
         else if (k === 'e') { switchTab('pen'); selectPenSubTool('eraser'); }
         else if (k === 's') switchTab('shapes');
-        else if (k === 'n') switchTab('lines'); // v6.0: Lines has its own dock icon
         else if (k === 'f') switchTab('frames');
         else if (k === 'i') switchTab('instruments');
         else if (k === 't') switchTab('textbox');
@@ -6897,10 +6916,71 @@
       });
       return { pieces: out, totalCm: total };
     }
+    // ---- v6.2 perimeter unroll redo: the shape OPENS step by step.
+    // Wire-frame hinge unfolding: side 0 stays anchored; then each
+    // following side (with the rest of the chain attached) rotates
+    // about its hinge vertex until it lies in line with side 0, one
+    // hinge at a time. At t=0 segments are the original sides; at
+    // t=1 all sides form one straight line, lengths preserved.
+    // Circle: the arc straightens progressively, straight part
+    // tangent to the remaining arc, total length = 2πr preserved.
+    function unrollHingeLayout(sh, t) {
+      t = clamp01(t);
+      if (sh.geo === 'circle') {
+        var cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = radiusPx(sh);
+        var totalPx = 2 * Math.PI * r;
+        var a = -Math.PI / 2 + t * Math.PI * 2; // tangent point
+        var px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
+        // tangent direction of travel; straight part trails behind it
+        var tx = -Math.sin(a), ty = Math.cos(a);
+        var straight = t * totalPx;
+        return { circle: true, totalCm: totalPx / PX,
+          arc: { cx: cx, cy: cy, r: r, start: a, end: a + (1 - t) * Math.PI * 2 },
+          segments: straight > 0 ? [{ x1: px - tx * straight, y1: py - ty * straight,
+            x2: px, y2: py, colorIndex: 0,
+            label: '2πr = ' + fmt(totalPx / PX), lenCm: totalPx / PX, opened: t }] : [] };
+      }
+      var v = vertices(sh), n = v.length;
+      var lens = sideLengthsPx(sh);
+      var baseAng = Math.atan2(v[1].y - v[0].y, v[1].x - v[0].x);
+      var origAng = [];
+      for (var i = 0; i < n; i++) {
+        var q = v[(i + 1) % n];
+        origAng.push(Math.atan2(q.y - v[i].y, q.x - v[i].x));
+      }
+      // Relative turn at each hinge (how much side i is bent vs side i-1),
+      // normalised to (-PI, PI]. Opening hinge i removes its turn.
+      var turns = [0];
+      for (var j = 1; j < n; j++) {
+        var d = origAng[j] - origAng[j - 1];
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d <= -Math.PI) d += Math.PI * 2;
+        turns.push(d);
+      }
+      // Hinges open one by one: hinge j (j=1..n-1) owns phase
+      // [(j-1)/(n-1), j/(n-1)] of t, eased within its phase.
+      var openFrac = [1];
+      for (var k = 1; k < n; k++) {
+        var f = n > 1 ? clamp01(t * (n - 1) - (k - 1)) : 1;
+        openFrac.push(f * f * (3 - 2 * f));
+      }
+      var segs = [], ang = baseAng, x = v[0].x, y = v[0].y;
+      for (var m = 0; m < n; m++) {
+        if (m > 0) ang += turns[m] * (1 - openFrac[m]);
+        var nx = x + lens[m] * Math.cos(ang), ny = y + lens[m] * Math.sin(ang);
+        segs.push({ x1: x, y1: y, x2: nx, y2: ny, colorIndex: m,
+          label: fmt(lens[m] / PX), lenCm: lens[m] / PX,
+          opened: m === 0 ? 1 : openFrac[m] });
+        x = nx; y = ny;
+      }
+      return { circle: false, segments: segs,
+        totalCm: lens.reduce(function (a2, b2) { return a2 + b2; }, 0) / PX };
+    }
     return {
       PX: PX, KINDS: KINDS, LABELS: LABELS, DEFAULT_CM: DEFAULT_CM,
       DIM_FIELDS: DIM_FIELDS, dimFieldValues: dimFieldValues,
       applyDimCm: applyDimCm, unrollPieces: unrollPieces, unrollLayout: unrollLayout,
+      unrollHingeLayout: unrollHingeLayout,
       FALLBACK_TYPE: FALLBACK_TYPE, clamp01: clamp01, fmt: fmt, isGeo: isGeo,
       vertices: vertices, sideLengthsPx: sideLengthsPx, radiusPx: radiusPx,
       perimeterCm: perimeterCm, areaCm2: areaCm2, polygonAreaCm2: polygonAreaCm2,
@@ -6956,18 +7036,9 @@
       sphere: [['sphereCyl', 'Sphere in cylinder'], ['scaling', 'Scaling ×8']],
       hemisphere: [['hemiCyl', 'Hemisphere in cylinder'], ['scaling', 'Scaling ×8']]
     };
-    // Prediction pause points (t) + question, per mode. Animation
-    // pauses there once; teacher presses play again to reveal.
-    var CHECKPOINTS = {
-      cubes: [{ t: 0.45, q: 'Predict: one layer done — how many cubes in all?' }],
-      slices: [{ t: 0.45, q: 'Predict: base area × ? = volume' }],
-      pour: [{ t: 0.38, q: 'Predict: how many cones fill the cylinder?' }],
-      sphereCyl: [{ t: 0.45, q: 'Predict: sphere fills what part of the cylinder?' }],
-      hemiCyl: [{ t: 0.45, q: 'Predict: hemisphere fills what part of the cylinder?' }],
-      water: [{ t: 0.5, q: 'Predict: same water, wider base — level higher or lower?' }],
-      same: [{ t: 0.45, q: 'Predict: which cuboid has the biggest volume?' }],
-      scaling: [{ t: 0.45, q: 'Predict: side doubled — volume ×2 or ×8?' }]
-    };
+    // v6.2: prediction checkpoints removed (Rahul: no guess work,
+    // show everything straight through).
+    var CHECKPOINTS = {};
     function dimsCm(obj) {
       var def = DEFAULT_CM[obj.kind] || { a: 5 };
       var out = {}, k;
@@ -8995,16 +9066,34 @@ const GeoSolids3D = (function () {
       }
 
       ctx.setLineDash([]);
-      // 3) Readable face label
-      if (showFaceLabels && item.label && Math.abs(item.nRotZ) > 0.22) {
-        var fontSize = (options.faceLabelPx != null) ? options.faceLabelPx
+    }
+    // 3) Face labels in a SECOND pass (v6.2): drawn after every face
+    // so a neighbouring face can never paint over half the writing
+    // (Top -> "op" when rotating). Font shrinks to fit the face's
+    // projected width so the whole word stays inside the face.
+    if (showFaceLabels) {
+      for (var d2 = 0; d2 < drawList.length; d2++) {
+        var it2 = drawList[d2];
+        if (!it2.label || Math.abs(it2.nRotZ) <= 0.22) continue;
+        var fs = (options.faceLabelPx != null) ? options.faceLabelPx
           : Math.max(10, Math.min(14, Math.round(refSize * 0.025)));
-        ctx.globalAlpha = Math.min(0.95, (Math.abs(item.nRotZ) - 0.18) * 1.6) * item.alpha;
-        ctx.font = '600 ' + fontSize + 'px system-ui, -apple-system, sans-serif';
+        var minX = Infinity, maxX = -Infinity;
+        for (var pvI = 0; pvI < it2.projVerts.length; pvI++) {
+          minX = Math.min(minX, it2.projVerts[pvI].x);
+          maxX = Math.max(maxX, it2.projVerts[pvI].x);
+        }
+        ctx.font = '600 ' + fs + 'px system-ui, -apple-system, sans-serif';
+        var tw2 = ctx.measureText(it2.label).width;
+        var fitW = Math.max(10, (maxX - minX) * 0.92);
+        if (tw2 > fitW) {
+          fs = Math.max(6, fs * fitW / tw2);
+          ctx.font = '600 ' + fs + 'px system-ui, -apple-system, sans-serif';
+        }
+        ctx.globalAlpha = Math.min(0.95, (Math.abs(it2.nRotZ) - 0.18) * 1.6) * it2.alpha;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = item.isFront ? faceLabelFront : faceLabelBack;
-        ctx.fillText(item.label, item.lx2, item.ly2);
+        ctx.fillStyle = it2.isFront ? faceLabelFront : faceLabelBack;
+        ctx.fillText(it2.label, it2.lx2, it2.ly2);
       }
     }
 
@@ -9019,6 +9108,9 @@ const GeoSolids3D = (function () {
 
       for (var m = 0; m < mesh.dimAnnotations.length; m++) {
         var ann = mesh.dimAnnotations[m];
+        // v6.2: single-letter edge labels (a/l/b/h) removed — Rahul
+        // does not need them; 2πr / angle labels stay.
+        if (!ann.text || ann.text.length < 2) continue;
 
         if (ann.lineFrom && ann.lineTo) {
           var rFrom = projectPoint(rotateView(ann.lineFrom, cosX, sinX, cosY, sinY), cx, cy, scale, fov);
@@ -9413,11 +9505,11 @@ const GeoSolids3D = (function () {
 
   // ---------------------------------------------------------
   // v6.1 VOLUME animations (3D). State rides on the object as
-  // obj.volAnim {mode, t, playing, speed, ckpt} and syncs via
+  // obj.volAnim {mode, t, playing, speed} and syncs via
   // the existing shape3d_update: teacher sends throttled
   // progress (~150ms); students advance locally from synced t.
-  // Formula is revealed last (t > 0.85); prediction checkpoints
-  // pause once (ckpt = checkpoints already passed).
+  // Formula is revealed last (t > 0.85). v6.2: no prediction
+  // pauses — animations run straight through.
   // ---------------------------------------------------------
   const volAnimClock = new Map();
   const volAnimSyncAt = new Map();
@@ -9437,21 +9529,6 @@ const GeoSolids3D = (function () {
       volAnimClock.set(obj.id, now);
       const dt = Math.min(100, now - last);
       let t = Math.max(0, Math.min(1, (a.t || 0) + dt * (a.speed || 1) / volDuration(a.mode)));
-      // prediction checkpoint: pause once, teacher presses play to reveal
-      const cps = VOL.CHECKPOINTS[a.mode] || [];
-      const passed = a.ckpt || 0;
-      if (passed < cps.length && (a.t || 0) < cps[passed].t && t >= cps[passed].t) {
-        t = cps[passed].t;
-        a.t = t;
-        a.playing = false;
-        a.ckpt = passed + 1;
-        if (isTeacher()) {
-          window.BoardSync.send('shape3d_update', obj);
-          scheduleCloudSave();
-        }
-        refreshShape3dControls();
-        continue;
-      }
       a.t = t;
       if (t >= 1) {
         a.playing = false;
@@ -9469,7 +9546,7 @@ const GeoSolids3D = (function () {
   }
 
   function volSetAnim(obj, patch) {
-    obj.volAnim = Object.assign({ mode: null, t: 0, playing: false, speed: 1, ckpt: 0 },
+    obj.volAnim = Object.assign({ mode: null, t: 0, playing: false, speed: 1 },
       obj.volAnim || {}, patch);
     volAnimClock.set(obj.id, performance.now());
     window.BoardSync.send('shape3d_update', obj);
@@ -9605,15 +9682,51 @@ const GeoSolids3D = (function () {
     if (label) volLabel(label, cx, baseY + 22, 14);
   }
 
+  // v6.2: volume demo box geometry — shared by drawing, click-to-
+  // select hit test and the ✕ close button.
+  function volumeSceneBounds(obj) {
+    const size = obj.size || 150;
+    const W = Math.max(430, size * 3.1), H = Math.max(320, size * 2.35);
+    return { x: obj.x - W / 2, y: obj.y - H / 2, w: W, h: H,
+      closeX: obj.x + W / 2 - 22, closeY: obj.y - H / 2 + 22, closeR: 15 };
+  }
+  function volumeBoxHit(wx, wy) {
+    for (let i = (board.shapes3d || []).length - 1; i >= 0; i--) {
+      const o = board.shapes3d[i];
+      if (!o.volAnim || !o.volAnim.mode) continue;
+      const b = volumeSceneBounds(o);
+      if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) return o;
+    }
+    return null;
+  }
+  function volumeCloseHit(wx, wy) {
+    const o = volumeBoxHit(wx, wy);
+    if (!o) return null;
+    const b = volumeSceneBounds(o);
+    const r = Math.max(b.closeR, 18 / viewport.zoom);
+    return Math.hypot(wx - b.closeX, wy - b.closeY) <= r ? o : null;
+  }
+  function closeVolumeScene(obj) {
+    pushHistory();
+    obj.volAnim = Object.assign({}, obj.volAnim || {},
+      { mode: null, t: 0, playing: false });
+    selectedObject = { category: 'shape3d', id: obj.id };
+    window.BoardSync.send('shape3d_update', obj); // students see it close
+    scheduleCloudSave();
+    refreshShape3dControls();
+    updateReadouts();
+    requestRender();
+  }
+
   // Main volume scene, drawn in board coords centred on the object.
   function drawVolumeScene(obj) {
     const a = obj.volAnim;
     if (!a || !a.mode) return;
     const t = Math.max(0, Math.min(1, a.t || 0));
     const d = VOL.dimsCm(obj);
-    const size = obj.size || 150;
-    const W = Math.max(430, size * 3.1), H = Math.max(320, size * 2.35);
-    const cx = obj.x, top = obj.y - H / 2, baseY = obj.y + H / 2 - 78;
+    const vb = volumeSceneBounds(obj);
+    const W = vb.w, H = vb.h;
+    const cx = obj.x, top = vb.y, baseY = obj.y + H / 2 - 78;
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(cx - W / 2, top, W, H, 16);
@@ -9624,6 +9737,26 @@ const GeoSolids3D = (function () {
     ctx.stroke();
     const modeLabel = ((VOL.MODES[obj.kind] || []).find((m) => m[0] === a.mode) || [a.mode, a.mode])[1];
     volLabel('Volume — ' + modeLabel, cx, top + 24, 17, '#7c3aed');
+    // v6.2: ✕ close button (top-right of the demo box)
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(vb.closeX, vb.closeY, vb.closeR, 0, Math.PI * 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    const xr = vb.closeR * 0.45;
+    ctx.beginPath();
+    ctx.moveTo(vb.closeX - xr, vb.closeY - xr);
+    ctx.lineTo(vb.closeX + xr, vb.closeY + xr);
+    ctx.moveTo(vb.closeX + xr, vb.closeY - xr);
+    ctx.lineTo(vb.closeX - xr, vb.closeY + xr);
+    ctx.stroke();
+    ctx.restore();
     const ease = t * t * (3 - 2 * t);
     const colors = ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed'];
     let caption = '';
@@ -9775,13 +9908,6 @@ const GeoSolids3D = (function () {
       caption = 'side ×2 → volume ×8 · side ×3 → volume ×27';
     }
 
-    // prediction question while paused at a checkpoint
-    const cps = VOL.CHECKPOINTS[a.mode] || [];
-    const atCp = !a.playing && cps.some((cp) => Math.abs(t - cp.t) < 0.001);
-    if (atCp) {
-      const cp = cps.find((c) => Math.abs(t - c.t) < 0.001);
-      volLabel('🤔 ' + cp.q, cx, top + 52, 15.5, '#d97706');
-    }
     if (caption) volLabel(caption, cx, baseY + 48, 14);
     // formula revealed last
     if (t > 0.85) {
@@ -9856,7 +9982,7 @@ const GeoSolids3D = (function () {
       size: 150, azimuth: -0.58, elevation: 0, openT: 0, netIndex: 0,
       faceColors: {}, rotation: 0,
       dimsCm: Object.assign({}, VOL.DEFAULT_CM[kind] || {}),
-      volAnim: { mode: null, t: 0, playing: false, speed: 1, ckpt: 0 }
+      volAnim: { mode: null, t: 0, playing: false, speed: 1 }
     };
     board.shapes3d = board.shapes3d || [];
     board.shapes3d.push(obj);
@@ -9954,7 +10080,7 @@ const GeoSolids3D = (function () {
     const volModes = VOL.MODES[sel.kind] || [];
     const curMode = volModes.some((m) => m[0] === volA.mode) ? volA.mode : (volModes[0] || [])[0];
     html += '<span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">' +
-      '<select id="s3dVolMode" title="Volume demo" style="padding:3px;border-radius:6px;font-weight:700;">' +
+      '<select id="s3dVolMode" title="Volume demo" style="width:118px;max-width:118px;padding:3px;border-radius:6px;font-weight:700;background:' + (currentTheme === 'dark' ? '#0f172a;color:#f1f5f9' : '#1e293b;color:#f8fafc') + ';border:1.5px solid #7c3aed;">' +
       volModes.map((m) => '<option value="' + m[0] + '"' +
         (m[0] === curMode ? ' selected' : '') + '>' + m[1] + '</option>').join('') +
       '</select>' +
@@ -10047,11 +10173,11 @@ const GeoSolids3D = (function () {
       const a = sel.volAnim || {};
       if (a.mode === mode && a.playing) volSetAnim(sel, { playing: false });
       else if (a.mode === mode && a.t > 0 && a.t < 1) volSetAnim(sel, { playing: true });
-      else volSetAnim(sel, { mode: mode, t: 0, playing: true, ckpt: 0 });
+      else volSetAnim(sel, { mode: mode, t: 0, playing: true });
     });
     const volModeSel = el.querySelector('#s3dVolMode');
     if (volModeSel) volModeSel.addEventListener('change', () => {
-      volSetAnim(sel, { mode: volModeSel.value, t: 0, playing: false, ckpt: 0 });
+      volSetAnim(sel, { mode: volModeSel.value, t: 0, playing: false });
     });
     const volStep = el.querySelector('#s3dVolStep');
     if (volStep) volStep.addEventListener('click', () => {
@@ -10059,7 +10185,7 @@ const GeoSolids3D = (function () {
       const mode = a.mode || el.querySelector('#s3dVolMode').value;
       volSetAnim(sel, { mode: mode, playing: false,
         t: Math.max(0, Math.min(1, (a.mode === mode ? a.t || 0 : 0) + 0.1)),
-        ckpt: a.mode === mode ? (a.ckpt || 0) : 0 });
+        });
     });
     const volSpeed = el.querySelector('#s3dVolSpeed');
     if (volSpeed) volSpeed.addEventListener('click', () => {

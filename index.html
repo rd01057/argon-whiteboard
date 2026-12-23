@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Geo Board v6.1 -->
+<!-- Geo Board v6.2 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -602,6 +602,8 @@ body[data-theme="dark"] .dock-btn.active { background: rgba(51,65,85,0.95); }
 .act-btn.active { background: #2563eb !important; color: #fff !important; }
 .act-btn.icon-disabled { opacity: 0.35; pointer-events: none; }
 .act-ico { font-size: 17px; line-height: 1.15; }
+/* v6.2: theme icon same size as other right-strip icons, easy to identify */
+#btnThemeToggle .act-ico { font-size: 20px; line-height: 1.15; }
 .act-label { line-height: 1.1; }
 body[data-theme="dark"] .act-btn { color: #cbd5e1; }
 #floatingZoomHud {
@@ -934,7 +936,7 @@ body.student-mode .dock-btn { flex: none; }
               <button type="button" id="btnShortcutsClose" class="text-base leading-none px-2 py-0.5 rounded hover:bg-slate-200/50">✕</button>
             </div>
             <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-slate-600 dark:text-slate-300">
-              <div><strong class="text-slate-900 dark:text-white">V / P / S / N / F / I / T</strong> — Switch tools (S = Shapes 2D/3D, N = Lines)</div>
+              <div><strong class="text-slate-900 dark:text-white">V / P / S / F / I / T</strong> — Switch tools (S = Shapes 2D/3D)</div>
               <div><strong class="text-slate-900 dark:text-white">L / E</strong> — Laser pointer / Eraser</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + Z / Y</strong> — Undo / Redo</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + D</strong> — Clone selected</div>
@@ -1042,7 +1044,7 @@ body.student-mode .dock-btn { flex: none; }
         <button type="button" data-tab-btn="select" class="dock-btn dock-select teacher-only active" title="Select &amp; Move (V)"><span class="dock-ico">↖</span><span class="dock-label">Select</span></button>
         <button type="button" data-tab-btn="pen" class="dock-btn dock-pen teacher-only " title="Pen, Highlighter, Laser &amp; Eraser (P)"><span class="dock-ico">✎</span><span class="dock-label">Pen</span></button>
         <button type="button" data-tab-btn="shapes" class="dock-btn dock-shapes teacher-only " title="Shapes — 2D &amp; 3D (S)"><span class="dock-ico">◇</span><span class="dock-label">Shapes</span></button>
-        <button type="button" data-tab-btn="lines" class="dock-btn dock-lines teacher-only " title="Lines &amp; Arrows (N)"><span class="dock-ico">╱</span><span class="dock-label">Lines</span></button>
+        <!-- v6.2: Lines icon removed from dock (Rahul); existing lines still render -->
         <button type="button" data-tab-btn="frames" class="dock-btn dock-frames teacher-only " title="Frames &amp; Grids (F)"><span class="dock-ico">⊞</span><span class="dock-label">Frames &amp; Grids</span></button>
         <button type="button" data-tab-btn="instruments" class="dock-btn dock-instruments teacher-only " title="Geometry Instruments (I)"><span class="dock-ico">📐</span><span class="dock-label">Instruments</span></button>
         <button type="button" data-tab-btn="textbox" class="dock-btn dock-textbox teacher-only " title="Text Box &amp; Symbols (T)"><span class="dock-ico">T</span><span class="dock-label">Text Box</span></button>
@@ -1328,7 +1330,7 @@ body.student-mode .dock-btn { flex: none; }
         <button type="button" id="btnUndo" class="act-btn teacher-only" title="Undo (Ctrl/Cmd+Z)"><span class="act-ico">↩</span><span class="act-label">Undo</span></button>
         <button type="button" id="btnRedo" class="act-btn teacher-only" title="Redo (Ctrl/Cmd+Y)"><span class="act-ico">↪</span><span class="act-label">Redo</span></button>
         <button type="button" id="btnShortcutsHelp" class="act-btn subtool-btn" title="Keyboard shortcuts & gestures (?)"><span class="act-ico">⌨</span><span class="act-label">Keys</span></button>
-        <button type="button" id="btnThemeToggle" class="act-btn subtool-btn" title="Switch to light theme"><span class="act-ico">☀</span><span class="act-label">Theme</span></button>
+        <button type="button" id="btnThemeToggle" class="act-btn subtool-btn" title="Dark theme — tap for light"><span class="act-ico">🌙</span><span class="act-label">Theme</span></button>
       </div>
     </div>
     <!-- v5.1: readouts / frame nav / zoom controls removed from the UI at

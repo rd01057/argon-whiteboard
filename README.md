@@ -1,4 +1,27 @@
-# Geo Board — Geometry Whiteboard v6.1
+# Geo Board — Geometry Whiteboard v6.2
+
+## v6.2 — what is new (Rahul's list, 2026-12-23 evening)
+
+- **3D face labels never half-cut.** Labels (Top/Left/Front…) are drawn
+  after all faces and shrink to fit the face, so rotating a solid or
+  net no longer clips the writing.
+- **Single-letter edge labels removed** (the small "a" on the cube and
+  similar l/b/h); 2πr and angle labels stay.
+- **Lines icon removed from the left dock** (and its N shortcut);
+  lines already on saved boards still show. Dock is now 6 tools +
+  Classes and fits without scrolling.
+- **Perimeter Unroll opens the shape step by step.** Each side hinges
+  open one by one from the shape itself, like unfolding a wire frame,
+  until all sides lie in one straight line (colours, labels, total
+  kept). Circle arc straightens the same way to 2πr.
+- **No prediction pauses** in volume animations — they show everything
+  straight through, no guess questions.
+- **Volume demo picker** is shorter and dark with readable text.
+- **Volume demo box can be closed**: red ✕ at its top-right removes
+  it (students see it close too); clicking the box selects the solid
+  so Delete/toolbar work.
+- **Theme icon bigger with label**: 🌙 moon in dark mode, ☀️ sun in
+  light mode, same size as the other right-strip icons.
 
 ## v6.1 — what is new (Rahul's list, 2026-12-23 evening)
 
