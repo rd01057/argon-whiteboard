@@ -1,4 +1,40 @@
-# Geo Board — Geometry Whiteboard v5.9
+# Geo Board — Geometry Whiteboard v6.0
+
+## v6.0 — what is new (Rahul's list, 2026-12-23 morning)
+
+- **One Shapes icon with 2D / 3D options.** The dock now has a single
+  **Shapes** icon; tapping it shows **2D** and **3D** choices. 3D is the
+  same solids menu as before (cube, cuboid, triangular prism, cylinder,
+  cone, sphere, hemisphere). **Lines** (line / arrow / measured) moved
+  to their own separate dock icon, as Rahul asked. Dock still fits one
+  page with no scrolling on mobile. Shortcuts: **S** = Shapes,
+  **N** = Lines.
+- **2D geometry shapes:** rectangle, square, trapezium, parallelogram,
+  rhombus and circle as proper objects — drag to move, corner handles
+  or Size −/+ to resize (square/circle keep equal sides), ⟳ handle
+  rotates in a full circle, click again on overlapping shapes to select
+  the one underneath, clone/delete as usual. Side lengths (cm) and
+  angles are labelled; circle shows r and d. Default sizes use whole
+  numbers for class (rectangle 8×5, square 5, trapezium 3/9 h4,
+  parallelogram base 8 h4, rhombus diagonals 8/6, circle r3; 30px=1cm).
+  Tap a shape button to add it, or drag on the board to draw it.
+- **Perimeter animation** (▶ Perimeter under a selected 2D shape): a dot
+  walks the boundary leaving a coloured trail, each side colours as it
+  is covered, a live counter shows distance covered and the formula
+  builds below (e.g. Perimeter = 2(l + b) = 2(8 + 5) = 26 cm). Circle
+  circumference unrolls into a straight 2πr line. Pause mid-way, step,
+  and speed ×0.5/×1/×2 controls included.
+- **Area animation** (▶ Area): rectangle/square fill with unit squares
+  row by row with a counter; parallelogram triangle cuts and slides
+  into a rectangle (base × height); trapezium duplicate rotates 180°
+  to form a parallelogram — one trapezium is ½(a + b)h; rhombus
+  diagonal triangles rearrange into a d₁ × d₂/2 rectangle; circle
+  sectors rearrange into an ≈ πr × r rectangle. Formula with numbers
+  shows below. Students watch the same animation live (progress syncs
+  through the existing shape sync; `sync.js` byte-identical).
+- Old saved boards keep working: previous stamp shapes render as
+  before, and new 2D shapes carry a fallback stamp type so older
+  clients still draw an approximation.
 
 ## v5.9 — what is new (Rahul's list, 2026-12-22 evening)
 

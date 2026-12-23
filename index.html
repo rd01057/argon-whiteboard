@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Geo Board v5.9 -->
+<!-- Geo Board v6.0 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -934,7 +934,7 @@ body.student-mode .dock-btn { flex: none; }
               <button type="button" id="btnShortcutsClose" class="text-base leading-none px-2 py-0.5 rounded hover:bg-slate-200/50">✕</button>
             </div>
             <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-slate-600 dark:text-slate-300">
-              <div><strong class="text-slate-900 dark:text-white">V / P / S / F / I / T</strong> — Switch tools</div>
+              <div><strong class="text-slate-900 dark:text-white">V / P / S / N / F / I / T</strong> — Switch tools (S = Shapes 2D/3D, N = Lines)</div>
               <div><strong class="text-slate-900 dark:text-white">L / E</strong> — Laser pointer / Eraser</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + Z / Y</strong> — Undo / Redo</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + D</strong> — Clone selected</div>
@@ -1041,10 +1041,10 @@ body.student-mode .dock-btn { flex: none; }
       <nav id="bottomDock" class="argon-card" aria-label="Board Tools">
         <button type="button" data-tab-btn="select" class="dock-btn dock-select teacher-only active" title="Select &amp; Move (V)"><span class="dock-ico">↖</span><span class="dock-label">Select</span></button>
         <button type="button" data-tab-btn="pen" class="dock-btn dock-pen teacher-only " title="Pen, Highlighter, Laser &amp; Eraser (P)"><span class="dock-ico">✎</span><span class="dock-label">Pen</span></button>
-        <button type="button" data-tab-btn="shapes" class="dock-btn dock-shapes teacher-only " title="2D Shapes &amp; Lines (S)"><span class="dock-ico">◇</span><span class="dock-label">Shapes &amp; Lines</span></button>
+        <button type="button" data-tab-btn="shapes" class="dock-btn dock-shapes teacher-only " title="Shapes — 2D &amp; 3D (S)"><span class="dock-ico">◇</span><span class="dock-label">Shapes</span></button>
+        <button type="button" data-tab-btn="lines" class="dock-btn dock-lines teacher-only " title="Lines &amp; Arrows (N)"><span class="dock-ico">╱</span><span class="dock-label">Lines</span></button>
         <button type="button" data-tab-btn="frames" class="dock-btn dock-frames teacher-only " title="Frames &amp; Grids (F)"><span class="dock-ico">⊞</span><span class="dock-label">Frames &amp; Grids</span></button>
         <button type="button" data-tab-btn="instruments" class="dock-btn dock-instruments teacher-only " title="Geometry Instruments (I)"><span class="dock-ico">📐</span><span class="dock-label">Instruments</span></button>
-        <button type="button" data-tab-btn="3d" class="dock-btn dock-3d teacher-only " title="3D Solids &amp; Nets"><span class="dock-ico">🧊</span><span class="dock-label">3D Solids</span></button>
         <button type="button" data-tab-btn="textbox" class="dock-btn dock-textbox teacher-only " title="Text Box &amp; Symbols (T)"><span class="dock-ico">T</span><span class="dock-label">Text Box</span></button>
         <button type="button" id="btnClassTabs" class="dock-btn dock-classes" title="Classes (tap to switch)"><span class="dock-ico">🎓</span><span class="dock-label" id="classDockLabel">Classes</span></button>
       </nav>
@@ -1118,31 +1118,39 @@ body.student-mode .dock-btn { flex: none; }
         </label>
       </div>
 
-      <!-- SHAPES & LINES TAB PANEL (Consolidated into one clean bar with a sub-mode toggle, keeping every control accessible) -->
+      <!-- SHAPES TAB PANEL (v6.0: one Shapes icon -> 2D / 3D options;
+           Lines moved to their own dock icon/panel) -->
       <div data-tab-panel="shapes" class="hidden flex items-center gap-2.5 flex-wrap">
-        <!-- 2D Shapes Cluster -->
-        <div class="tool-cluster" role="group" aria-label="2D Shapes">
-          <button type="button" data-shape-type="rect" class="subtool-btn active" title="Rectangle">▭ Rect</button>
-          <button type="button" data-shape-type="ellipse" class="subtool-btn" title="Ellipse / Circle">◯ Circle</button>
-          <button type="button" data-shape-type="triangle" class="subtool-btn" title="Triangle">△ Triangle</button>
-          <button type="button" data-shape-type="diamond" class="subtool-btn" title="Diamond / Rhombus">◇ Diamond</button>
-          <button type="button" data-shape-type="trapezium" class="subtool-btn" title="Trapezium">⏢ Trapezium</button>
+        <div class="tool-cluster" role="group" aria-label="2D or 3D shapes">
+          <button type="button" data-shapes-mode="2d" class="subtool-btn active" title="2D geometry shapes">2D</button>
+          <button type="button" data-shapes-mode="3d" class="subtool-btn" title="3D solids &amp; nets">3D</button>
         </div>
-        <button type="button" id="btnInsertShapeNow" class="subtool-btn bg-blue-600 text-white border-blue-700 hover:bg-blue-700 hover:text-white" title="Stamp selected shape at centre of view">
-          + Stamp Shape
-        </button>
-
-        <div class="h-4 w-px bg-slate-300 dark:bg-slate-700"></div>
-
-        <!-- Lines Cluster (v4: lines live under Shapes) -->
-        <div class="tool-cluster" role="group" aria-label="Lines & Arrows">
-          <button type="button" data-line-type="line" class="subtool-btn" title="Straight Line">╱ Line</button>
-          <button type="button" data-line-type="arrow" class="subtool-btn" title="Arrow Line">↗ Arrow</button>
-          <button type="button" data-line-type="measure" class="subtool-btn" title="Measured Line (cm)">📏 Measured</button>
+        <div id="shapes2dCluster" class="flex items-center gap-2.5 flex-wrap">
+          <div class="tool-cluster" role="group" aria-label="2D Shapes">
+            <button type="button" data-geo2d-kind="rectangle" class="subtool-btn active" title="Rectangle 8 × 5 cm — perimeter &amp; area animation">▭ Rectangle</button>
+            <button type="button" data-geo2d-kind="square" class="subtool-btn" title="Square 5 cm — perimeter &amp; area animation">▢ Square</button>
+            <button type="button" data-geo2d-kind="trapezium" class="subtool-btn" title="Trapezium — perimeter &amp; area animation">⏢ Trapezium</button>
+            <button type="button" data-geo2d-kind="parallelogram" class="subtool-btn" title="Parallelogram — perimeter &amp; area animation">▱ Parallelogram</button>
+            <button type="button" data-geo2d-kind="rhombus" class="subtool-btn" title="Rhombus — perimeter &amp; area animation">◇ Rhombus</button>
+            <button type="button" data-geo2d-kind="circle" class="subtool-btn" title="Circle r = 3 cm — circumference &amp; area animation">◯ Circle</button>
+          </div>
+          <button type="button" id="btnInsertShapeNow" class="subtool-btn bg-blue-600 text-white border-blue-700 hover:bg-blue-700 hover:text-white" title="Add selected 2D shape at centre of view (or drag on the board to draw it)">
+            + Add Shape
+          </button>
         </div>
-        <button type="button" id="btnInsertLineNow" class="subtool-btn bg-blue-600 text-white border-blue-700 hover:bg-blue-700 hover:text-white" title="Stamp selected line at centre of view">
-          + Stamp Line
-        </button>
+        <div id="shapes3dCluster" class="hidden items-center gap-2 flex-wrap">
+          <span class="text-xs font-semibold text-slate-800 dark:text-slate-200">3D Solids:</span>
+          <div class="tool-cluster">
+            <button type="button" data-shape3d-kind="cube" class="subtool-btn" title="Cube — 6 square faces, 11 nets">▣ Cube</button>
+            <button type="button" data-shape3d-kind="cuboid" class="subtool-btn" title="Cuboid — 11 net patterns">▭ Cuboid</button>
+            <button type="button" data-shape3d-kind="triPrism" class="subtool-btn" title="Triangular prism — 2 triangles + 3 rectangles, opens to its net">△ Tri. Prism</button>
+            <button type="button" data-shape3d-kind="cylinder" class="subtool-btn" title="Cylinder — net: rectangle + 2 circles">◯ Cylinder</button>
+            <button type="button" data-shape3d-kind="cone" class="subtool-btn" title="Cone — net: sector + circle">△ Cone</button>
+            <button type="button" data-shape3d-kind="sphere" class="subtool-btn" title="Sphere — peels into gores">● Sphere</button>
+            <button type="button" data-shape3d-kind="hemisphere" class="subtool-btn" title="Hemisphere — dome + flat base">◒ Hemisphere</button>
+          </div>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400 hidden xl:inline">Tap a solid to add, drag to move, ⟳ handle rotates, slider opens the net.</span>
+        </div>
 
         <div class="h-4 w-px bg-slate-300 dark:bg-slate-700"></div>
 
@@ -1167,9 +1175,19 @@ body.student-mode .dock-btn { flex: none; }
             <button type="button" data-shape-width="8" class="subtool-btn" title="8px border">8px</button>
           </div>
         </div>
+      </div>
 
+      <!-- LINES TAB PANEL (v6.0: separate from Shapes, Rahul's rule) -->
+      <div data-tab-panel="lines" class="hidden flex items-center gap-2.5 flex-wrap">
+        <div class="tool-cluster" role="group" aria-label="Lines & Arrows">
+          <button type="button" data-line-type="line" class="subtool-btn active" title="Straight Line">╱ Line</button>
+          <button type="button" data-line-type="arrow" class="subtool-btn" title="Arrow Line">↗ Arrow</button>
+          <button type="button" data-line-type="measure" class="subtool-btn" title="Measured Line (cm)">📏 Measured</button>
+        </div>
+        <button type="button" id="btnInsertLineNow" class="subtool-btn bg-blue-600 text-white border-blue-700 hover:bg-blue-700 hover:text-white" title="Stamp selected line at centre of view">
+          + Stamp Line
+        </button>
         <div class="h-4 w-px bg-slate-300 dark:bg-slate-700"></div>
-
         <!-- Line styling controls -->
         <div class="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
           <label class="inline-flex items-center gap-1" title="Line Colour">
@@ -1256,21 +1274,6 @@ body.student-mode .dock-btn { flex: none; }
         <button type="button" id="btnFlipProtractor" class="subtool-btn text-indigo-700 border-indigo-200 bg-indigo-50 hover:bg-indigo-100">
           ⇋ Flip Protractor
         </button>
-      </div>
-
-      <!-- 3D SHAPES TAB PANEL (v4.10) -->
-      <div data-tab-panel="3d" class="hidden flex items-center gap-2 flex-wrap">
-        <span class="text-xs font-semibold text-slate-800 dark:text-slate-200">3D Solids:</span>
-        <div class="tool-cluster">
-          <button type="button" data-shape3d-kind="cube" class="subtool-btn" title="Cube — 6 square faces, 11 nets">▣ Cube</button>
-          <button type="button" data-shape3d-kind="cuboid" class="subtool-btn" title="Cuboid — 11 nets">▭ Cuboid</button>
-          <button type="button" data-shape3d-kind="triPrism" class="subtool-btn" title="Triangular prism — 2 triangles + 3 rectangles, opens to its net">△ Tri. Prism</button>
-          <button type="button" data-shape3d-kind="cylinder" class="subtool-btn" title="Cylinder — net: rectangle + 2 circles">◯ Cylinder</button>
-          <button type="button" data-shape3d-kind="cone" class="subtool-btn" title="Cone — net: sector + circle">△ Cone</button>
-          <button type="button" data-shape3d-kind="sphere" class="subtool-btn" title="Sphere — 3D solid">● Sphere</button>
-          <button type="button" data-shape3d-kind="hemisphere" class="subtool-btn" title="Hemisphere — 3D solid">◒ Hemisphere</button>
-        </div>
-        <span class="text-[11px] text-slate-500 dark:text-slate-400 hidden xl:inline">Click a solid to select, drag to move, Shift-drag to spin, slider to open the net.</span>
       </div>
 
       <!-- TEXT BOX TAB PANEL (v4 + v4.12 Quick Math Symbols) -->

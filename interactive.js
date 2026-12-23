@@ -62,7 +62,9 @@
     eraserSize: 4, // v4.24: whole-stroke eraser size — cursor dot is size x 2 px (4 = today's 8 px dot); hit radius = size x 2.5 px
     rubberSize: 12, // v4.24: partial (rubber) eraser radius in px — the dot shows its footprint (diameter = size x 2)
     lastEraserTool: 'eraser', // v4.25: which eraser the ONE shared size slider edits when a non-eraser tool is active
-    shapeType: 'rect',   // 'rect' | 'ellipse' | 'triangle' | 'diamond' | 'trapezium'
+    shapeType: 'rect',   // legacy stamp type (old saved shapes)
+    shapesMode: '2d',    // v6.0: Shapes panel shows '2d' or '3d' options
+    geo2dKind: 'rectangle', // v6.0: selected 2D geometry shape
     shapeFill: '#dbeafe',
     shapeNoFill: false,
     shapeStroke: '#1d4ed8',
@@ -2070,6 +2072,9 @@
       drawFrame(fr);
     }
 
+    // v6.0: advance perimeter/area animations (teacher syncs progress)
+    const geo2dPlaying = tickGeo2dAnimations();
+
     // 5. Draw Shapes
     for (const sh of board.shapes) {
       drawShape(sh);
@@ -2091,6 +2096,7 @@
     }
     // Keep the floating 3D toolbar under the selected shape after each render.
     positionShape3dControls();
+    positionGeo2dControls(); // v6.0
     // v4.13: keep the floating text-size bar under the selected text box.
     positionTextSizeControls();
 
@@ -2166,6 +2172,7 @@
 
     ctx.restore();
     ctx.restore();
+    if (geo2dPlaying) requestRender(); // v6.0: keep animation frames coming
   }
 
   function drawInfiniteGrid(screenW, screenH) {
@@ -2332,6 +2339,7 @@
   }
 
   function drawShape(sh) {
+    if (GEO2D.isGeo(sh)) { drawGeo2dShape(sh); return; } // v6.0
     ctx.save();
     const cx = sh.x + sh.w / 2;
     const cy = sh.y + sh.h / 2;
@@ -2373,6 +2381,511 @@
     ctx.lineWidth = sh.strokeWidth || 3;
     ctx.stroke();
     ctx.restore();
+  }
+
+
+  // ---------------------------------------------------------
+  // v6.0 2D GEOMETRY SHAPES — rendering, perimeter/area
+  // animations, floating toolbar, insertion.
+  // Animation state rides on the shape object (sh.anim) and
+  // syncs through the existing shape_update message: teacher
+  // sends throttled progress while playing; students advance
+  // locally from the last synced t so motion stays smooth.
+  // ---------------------------------------------------------
+  const GEO2D_SIDE_COLORS = ['#2563eb', '#059669', '#dc2626', '#d97706'];
+  const geo2dAnimClock = new Map(); // id -> last tick timestamp (local only)
+  const geo2dAnimSyncAt = new Map(); // id -> last teacher sync timestamp
+  let geo2dControlsEl = null;
+  let geo2dControlsKey = null;
+
+  function geo2dAnimDuration(mode) { return mode === 'area' ? 7000 : 6000; }
+
+  // Advance every playing animation; returns true while any is playing
+  // so renderBoard keeps the frame loop alive.
+  function tickGeo2dAnimations() {
+    const now = performance.now();
+    let anyPlaying = false;
+    for (const sh of board.shapes) {
+      if (!GEO2D.isGeo(sh) || !sh.anim || !sh.anim.playing) continue;
+      anyPlaying = true;
+      const last = geo2dAnimClock.get(sh.id) || now;
+      geo2dAnimClock.set(sh.id, now);
+      const dt = Math.min(100, now - last);
+      sh.anim.t = GEO2D.clamp01((sh.anim.t || 0) +
+        dt * (sh.anim.speed || 1) / geo2dAnimDuration(sh.anim.mode));
+      if (sh.anim.t >= 1) {
+        sh.anim.playing = false;
+        anyPlaying = board.shapes.some((s) => GEO2D.isGeo(s) && s.anim && s.anim.playing);
+        if (isTeacher()) {
+          window.BoardSync.send('shape_update', sh);
+          scheduleCloudSave();
+        }
+        refreshGeo2dControls();
+      } else if (isTeacher() && now - (geo2dAnimSyncAt.get(sh.id) || 0) > 150) {
+        geo2dAnimSyncAt.set(sh.id, now);
+        window.BoardSync.send('shape_update', sh);
+      }
+    }
+    return anyPlaying;
+  }
+
+  function geo2dPath(sh) {
+    ctx.beginPath();
+    if (sh.geo === 'circle') {
+      ctx.ellipse(sh.x + sh.w / 2, sh.y + sh.h / 2, sh.w / 2, sh.h / 2, 0, 0, Math.PI * 2);
+      return;
+    }
+    const v = GEO2D.vertices(sh);
+    ctx.moveTo(v[0].x, v[0].y);
+    for (let i = 1; i < v.length; i++) ctx.lineTo(v[i].x, v[i].y);
+    ctx.closePath();
+  }
+
+  function geo2dPolyPath(pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath();
+  }
+
+  function geo2dLabel(text, x, y, size, color, align) {
+    ctx.save();
+    ctx.font = '700 ' + (size || 14) + 'px Inter, sans-serif';
+    ctx.textAlign = align || 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color || (currentTheme === 'dark' ? '#f1f5f9' : '#0f172a');
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  // Side-length + angle labels (circle: r and d). Drawn in the shape's
+  // rotated frame so they track the geometry.
+  function drawGeo2dLabels(sh) {
+    const d = GEO2D.dimsCm(sh);
+    if (sh.geo === 'circle') {
+      const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = GEO2D.radiusPx(sh);
+      ctx.save();
+      ctx.strokeStyle = displayColor(sh.stroke || '#1d4ed8');
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + r * Math.cos(-0.7), cy + r * Math.sin(-0.7)); ctx.stroke();
+      ctx.fillStyle = displayColor(sh.stroke || '#1d4ed8');
+      ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      geo2dLabel('r = ' + GEO2D.fmt(d.r) + ' cm', cx + r * 0.42, cy - r * 0.42, 14);
+      geo2dLabel('d = ' + GEO2D.fmt(d.d) + ' cm', cx, cy + 16, 14);
+      return;
+    }
+    const v = GEO2D.vertices(sh);
+    const sides = GEO2D.sideLengthsPx(sh);
+    const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2;
+    for (let i = 0; i < v.length; i++) {
+      const p = v[i], q = v[(i + 1) % v.length];
+      const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
+      let ox = mx - cx, oy = my - cy;
+      const ol = Math.hypot(ox, oy) || 1;
+      geo2dLabel(GEO2D.fmt(sides[i] / GEO2D.PX) + ' cm',
+        mx + ox / ol * 18, my + oy / ol * 18, 14);
+    }
+    const angles = GEO2D.anglesDeg(sh);
+    for (let i = 0; i < v.length; i++) {
+      const p = v[i];
+      let ix = cx - p.x, iy = cy - p.y;
+      const il = Math.hypot(ix, iy) || 1;
+      geo2dLabel(Math.round(angles[i]) + '°', p.x + ix / il * 24, p.y + iy / il * 24, 12,
+        currentTheme === 'dark' ? '#cbd5e1' : '#475569');
+    }
+    if (sh.geo === 'parallelogram' || sh.geo === 'trapezium') {
+      // dashed height line
+      const hx = sh.geo === 'parallelogram' ? sh.x + sh.w - (sh.w - d.base * GEO2D.PX) : sh.x + sh.w / 3;
+      ctx.save();
+      ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(hx, sh.y); ctx.lineTo(hx, sh.y + sh.h); ctx.stroke();
+      ctx.restore();
+      geo2dLabel('h = ' + GEO2D.fmt(d.height) + ' cm', hx + 34, sh.y + sh.h / 2, 13);
+    }
+    if (sh.geo === 'rhombus') {
+      ctx.save();
+      ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(v[3].x, v[3].y); ctx.lineTo(v[1].x, v[1].y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(v[0].x, v[0].y); ctx.lineTo(v[2].x, v[2].y); ctx.stroke();
+      ctx.restore();
+      geo2dLabel('d₁ = ' + GEO2D.fmt(d.d1) + ' cm', cx, cy - 14, 13);
+      geo2dLabel('d₂ = ' + GEO2D.fmt(d.d2) + ' cm', cx + 40, cy + 14, 13);
+    }
+  }
+
+  // Perimeter animation graphics (rotated frame): coloured trail per
+  // side, walking dot; circle also unrolls into a straight line below.
+  function drawGeo2dPerimeter(sh, t) {
+    const totalPx = GEO2D.perimeterCm(sh) * GEO2D.PX;
+    const covered = totalPx * t;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (sh.geo === 'circle') {
+      const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = GEO2D.radiusPx(sh);
+      ctx.strokeStyle = GEO2D_SIDE_COLORS[0];
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + covered / r);
+      ctx.stroke();
+      // unrolled circumference line under the circle
+      const ly = sh.y + sh.h + 34;
+      const lx = cx - totalPx / 2;
+      ctx.strokeStyle = currentTheme === 'dark' ? '#475569' : '#cbd5e1';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + totalPx, ly); ctx.stroke();
+      ctx.strokeStyle = GEO2D_SIDE_COLORS[0];
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + covered, ly); ctx.stroke();
+      geo2dLabel('circumference unrolls to 2πr', cx, ly + 20, 13);
+    } else {
+      const v = GEO2D.vertices(sh);
+      const sides = GEO2D.sideLengthsPx(sh);
+      let remaining = covered;
+      for (let i = 0; i < v.length && remaining > 0; i++) {
+        const p = v[i], q = v[(i + 1) % v.length];
+        const f = Math.min(1, remaining / sides[i]);
+        ctx.strokeStyle = GEO2D_SIDE_COLORS[i % GEO2D_SIDE_COLORS.length];
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + (q.x - p.x) * f, p.y + (q.y - p.y) * f);
+        ctx.stroke();
+        remaining -= sides[i];
+      }
+    }
+    const dot = GEO2D.pointAtPerimeter(sh, covered);
+    ctx.fillStyle = '#f59e0b';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(dot.x, dot.y, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  // Area animation graphics (rotated frame).
+  function drawGeo2dArea(sh, t) {
+    const ease = t * t * (3 - 2 * t);
+    ctx.save();
+    if (sh.geo === 'rectangle' || sh.geo === 'square') {
+      const g = GEO2D.unitGrid(sh);
+      const shown = Math.floor(t * g.total + 1e-9);
+      for (let i = 0; i < shown; i++) {
+        const col = i % g.cols, row = Math.floor(i / g.cols);
+        ctx.fillStyle = GEO2D_SIDE_COLORS[row % GEO2D_SIDE_COLORS.length] + '55';
+        ctx.strokeStyle = GEO2D_SIDE_COLORS[row % GEO2D_SIDE_COLORS.length];
+        ctx.lineWidth = 1.6;
+        const ux = sh.x + col * g.cellW, uy = sh.y + row * g.cellH;
+        ctx.fillRect(ux + 1, uy + 1, g.cellW - 2, g.cellH - 2);
+        ctx.strokeRect(ux + 1, uy + 1, g.cellW - 2, g.cellH - 2);
+      }
+      geo2dLabel(shown + ' unit squares', sh.x + sh.w / 2, sh.y - 20, 15);
+    } else if (sh.geo === 'parallelogram') {
+      const cut = GEO2D.parallelogramCut(sh);
+      const slide = ease * cut.slideDx;
+      const tri = cut.triangle.map((p) => ({ x: p.x + slide, y: p.y }));
+      // dashed height + cut line
+      ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(cut.triangle[1].x, sh.y); ctx.lineTo(cut.triangle[2].x, sh.y + sh.h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      geo2dPolyPath(tri);
+      ctx.fillStyle = 'rgba(245,158,11,0.55)';
+      ctx.fill();
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      if (t > 0.95) geo2dLabel('now a rectangle: base × height', sh.x + sh.w / 2, sh.y - 20, 15);
+    } else if (sh.geo === 'trapezium') {
+      const copy = GEO2D.trapeziumCopy(sh, ease * Math.PI);
+      geo2dPolyPath(copy);
+      ctx.fillStyle = 'rgba(5,150,105,0.40)';
+      ctx.fill();
+      ctx.strokeStyle = '#059669';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      if (t > 0.95) {
+        geo2dLabel('together: parallelogram (a + b) × h — one trapezium is half',
+          sh.x + sh.w / 2, sh.y - 20, 15);
+      }
+    } else if (sh.geo === 'rhombus') {
+      const src = GEO2D.rhombusTriangles(sh);
+      const dst = GEO2D.rhombusRectTargets(sh);
+      for (let i = 0; i < 4; i++) {
+        const tri = src[i].map((p, k) => ({
+          x: p.x + (dst[i][k].x - p.x) * ease,
+          y: p.y + (dst[i][k].y - p.y) * ease
+        }));
+        geo2dPolyPath(tri);
+        ctx.fillStyle = GEO2D_SIDE_COLORS[i] + '66';
+        ctx.fill();
+        ctx.strokeStyle = GEO2D_SIDE_COLORS[i];
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      if (t > 0.95) geo2dLabel('rectangle d₁ × d₂/2', sh.x + sh.w / 2, sh.y - 20, 15);
+    } else if (sh.geo === 'circle') {
+      const n = 16;
+      const src = GEO2D.circleSectors(sh, n);
+      const dst = GEO2D.sectorTargets(sh, n);
+      for (let i = 0; i < n; i++) {
+        const wedge = src[i].map((p, k) => ({
+          x: p.x + (dst[i][k].x - p.x) * ease,
+          y: p.y + (dst[i][k].y - p.y) * ease
+        }));
+        geo2dPolyPath(wedge);
+        ctx.fillStyle = GEO2D_SIDE_COLORS[i % 2] + '66';
+        ctx.fill();
+        ctx.strokeStyle = GEO2D_SIDE_COLORS[i % 2];
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      if (t > 0.95) {
+        const r = GEO2D.dimsCm(sh).r;
+        geo2dLabel('≈ rectangle πr × r = ' + GEO2D.fmt(Math.PI * r) + ' × ' + GEO2D.fmt(r),
+          sh.x + sh.w / 2, sh.y - 24, 15);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Formula + counter line, drawn unrotated below the shape so it is
+  // always readable whatever the rotation.
+  function drawGeo2dFormula(sh) {
+    if (!sh.anim || !sh.anim.mode) return;
+    const t = GEO2D.clamp01(sh.anim.t);
+    const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2;
+    const rad = Math.hypot(sh.w, sh.h) / 2;
+    let text;
+    if (sh.anim.mode === 'perimeter') {
+      const f = GEO2D.perimeterFormula(sh);
+      const coveredCm = GEO2D.perimeterCm(sh) * t;
+      text = 'Perimeter = ' + f.symbolic + ' = ' + f.numeric + ' = ' +
+        GEO2D.fmt(f.total) + ' cm   ·   covered ' + GEO2D.fmt(coveredCm) + ' cm';
+    } else {
+      const f = GEO2D.areaFormula(sh);
+      text = 'Area = ' + f.symbolic + ' = ' + f.numeric + ' = ' +
+        GEO2D.fmt(f.total) + ' cm²';
+      if (sh.geo === 'rectangle' || sh.geo === 'square') {
+        const g = GEO2D.unitGrid(sh);
+        text += '   ·   ' + Math.floor(t * g.total + 1e-9) + ' / ' + g.total + ' squares';
+      }
+    }
+    ctx.save();
+    ctx.font = '700 17px Inter, sans-serif';
+    const tw = ctx.measureText(text).width;
+    const bx = cx - tw / 2 - 14, by = cy + rad + 18;
+    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(30,41,59,0.95)' : 'rgba(255,255,255,0.95)';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, tw + 28, 36, 10);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, by + 19);
+    ctx.restore();
+  }
+
+  function drawGeo2dShape(sh) {
+    const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2;
+    ctx.save();
+    if (sh.rotation) {
+      ctx.translate(cx, cy);
+      ctx.rotate(sh.rotation * DEG_TO_RAD);
+      ctx.translate(-cx, -cy);
+    }
+    geo2dPath(sh);
+    if (sh.fill && sh.fill !== 'transparent') {
+      ctx.fillStyle = sh.fill;
+      ctx.fill();
+    }
+    ctx.strokeStyle = displayColor(sh.stroke || '#1d4ed8');
+    ctx.lineWidth = sh.strokeWidth || 3;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    if (sh.anim && sh.anim.mode === 'perimeter') drawGeo2dPerimeter(sh, GEO2D.clamp01(sh.anim.t));
+    if (sh.anim && sh.anim.mode === 'area') drawGeo2dArea(sh, GEO2D.clamp01(sh.anim.t));
+    drawGeo2dLabels(sh);
+    ctx.restore();
+    drawGeo2dFormula(sh);
+  }
+
+  function insertGeo2d(kind) {
+    if (!isTeacher() || GEO2D.KINDS.indexOf(kind) < 0) return;
+    pushHistory();
+    const centre = workingFrameCentre();
+    const def = GEO2D.DEFAULT_CM[kind];
+    const w = def.w * GEO2D.PX, h = def.h * GEO2D.PX;
+    // cascade so repeated deploys never stack exactly (v5.8 rule)
+    let dx = 0, dy = 0;
+    for (let step = 0; step < 12; step++) {
+      const clash = board.shapes.some((o) => GEO2D.isGeo(o) &&
+        Math.hypot(o.x + o.w / 2 - (centre.x + dx), o.y + o.h / 2 - (centre.y + dy)) < 56);
+      if (!clash) break;
+      dx += 56; dy += 40;
+    }
+    const obj = {
+      id: uid('shape'), shapeType: GEO2D.FALLBACK_TYPE[kind], geo: kind,
+      x: Math.round(centre.x + dx - w / 2), y: Math.round(centre.y + dy - h / 2),
+      w: w, h: h, rotation: 0,
+      fill: uiState.shapeNoFill ? 'transparent' : uiState.shapeFill,
+      stroke: uiState.shapeStroke, strokeWidth: uiState.shapeStrokeWidth,
+      anim: { mode: null, t: 0, playing: false, speed: 1 }
+    };
+    board.shapes.push(obj);
+    selectedObject = { category: 'shape', id: obj.id };
+    window.BoardSync.send('shape_add', obj);
+    scheduleCloudSave();
+    updateReadouts();
+    requestRender();
+    showToast(GEO2D.LABELS[kind] + ' added — drag to move, ⟳ handle rotates, Perimeter/Area below');
+  }
+
+  function geo2dSetAnim(sh, patch) {
+    sh.anim = Object.assign({ mode: null, t: 0, playing: false, speed: 1 }, sh.anim || {}, patch);
+    geo2dAnimClock.set(sh.id, performance.now());
+    window.BoardSync.send('shape_update', sh);
+    scheduleCloudSave();
+    refreshGeo2dControls();
+    requestRender();
+  }
+
+  function ensureGeo2dControls() {
+    if (geo2dControlsEl) return geo2dControlsEl;
+    const el = document.createElement('div');
+    el.id = 'geo2dControls';
+    el.style.position = 'fixed';
+    el.style.zIndex = '9998';
+    el.style.display = 'none';
+    el.style.alignItems = 'center';
+    el.style.gap = '8px';
+    el.style.flexWrap = 'wrap';
+    el.style.maxWidth = '94vw';
+    el.style.background = currentTheme === 'dark' ? '#1e293b' : '#ffffff';
+    el.style.color = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
+    el.style.border = '2px solid #059669';
+    el.style.borderRadius = '10px';
+    el.style.padding = '6px 10px';
+    el.style.boxShadow = '0 4px 16px rgba(0,0,0,0.25)';
+    el.style.fontFamily = 'Inter, sans-serif';
+    el.style.fontSize = '12px';
+    document.body.appendChild(el);
+    geo2dControlsEl = el;
+    return el;
+  }
+
+  function selectedGeo2d() {
+    if (!selectedObject || selectedObject.category !== 'shape') return null;
+    const sh = findObject('shape', selectedObject.id);
+    return GEO2D.isGeo(sh) ? sh : null;
+  }
+
+  function refreshGeo2dControls() {
+    const el = ensureGeo2dControls();
+    const sel = selectedGeo2d();
+    if (!sel || !isTeacher()) { el.style.display = 'none'; geo2dControlsKey = null; return; }
+    const anim = sel.anim || { mode: null, t: 0, playing: false, speed: 1 };
+    const btn = (id, label, title, active) =>
+      '<button type="button" id="' + id + '" title="' + title + '" style="cursor:pointer;padding:3px 9px;border-radius:999px;font-weight:700;border:' +
+      (active ? '2px solid #059669;background:#059669;color:#ffffff' : '2px solid #94a3b8;background:transparent;color:inherit') +
+      ';">' + label + '</button>';
+    let html = '<span style="font-weight:800;white-space:nowrap;">' + GEO2D.LABELS[sel.geo] + '</span>';
+    html += btn('geo2dPerimeterBtn',
+      anim.mode === 'perimeter' && anim.playing ? '⏸ Perimeter' : '▶ Perimeter',
+      'Animate perimeter — dot walks the boundary', anim.mode === 'perimeter');
+    html += btn('geo2dAreaBtn',
+      anim.mode === 'area' && anim.playing ? '⏸ Area' : '▶ Area',
+      'Animate area — squares / cut-and-rearrange', anim.mode === 'area');
+    html += btn('geo2dStepBtn', 'Step ▸', 'Advance animation one step', false);
+    html += btn('geo2dSpeedBtn', 'Speed ×' + (anim.speed || 1), 'Animation speed', false);
+    html += '<span id="geo2dProgress" style="white-space:nowrap;font-weight:700;">' +
+      Math.round(GEO2D.clamp01(anim.t) * 100) + '%</span>';
+    html += '<span style="display:flex;align-items:center;gap:4px;white-space:nowrap;">Size ' +
+      '<button type="button" id="geo2dSizeMinus" title="Smaller" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">−</button>' +
+      '<button type="button" id="geo2dSizePlus" title="Bigger" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">+</button></span>';
+    html += '<button type="button" id="geo2dCloneBtn" style="cursor:pointer;">Clone</button>';
+    html += '<button type="button" id="geo2dDeleteBtn" style="cursor:pointer;">Delete</button>';
+    el.innerHTML = html;
+    el.style.display = 'flex';
+    geo2dControlsKey = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1);
+    const toggleMode = (mode) => {
+      const a = sel.anim || {};
+      if (a.mode === mode && a.playing) {
+        geo2dSetAnim(sel, { playing: false }); // pause mid-way
+      } else if (a.mode === mode && a.t > 0 && a.t < 1) {
+        geo2dSetAnim(sel, { playing: true }); // resume
+      } else {
+        geo2dSetAnim(sel, { mode: mode, t: 0, playing: true }); // restart
+      }
+    };
+    el.querySelector('#geo2dPerimeterBtn').addEventListener('click', () => toggleMode('perimeter'));
+    el.querySelector('#geo2dAreaBtn').addEventListener('click', () => toggleMode('area'));
+    el.querySelector('#geo2dStepBtn').addEventListener('click', () => {
+      const a = sel.anim || {};
+      geo2dSetAnim(sel, {
+        mode: a.mode || 'perimeter', playing: false,
+        t: GEO2D.clamp01((a.mode ? a.t || 0 : 0) + 0.1)
+      });
+    });
+    el.querySelector('#geo2dSpeedBtn').addEventListener('click', () => {
+      const speeds = [0.5, 1, 2];
+      const cur = (sel.anim && sel.anim.speed) || 1;
+      geo2dSetAnim(sel, { speed: speeds[(speeds.indexOf(cur) + 1) % speeds.length] });
+    });
+    const sizeStep = (factor) => {
+      pushHistory();
+      const cx = sel.x + sel.w / 2, cy = sel.y + sel.h / 2;
+      sel.w = Math.max(60, Math.min(900, Math.round(sel.w * factor)));
+      sel.h = Math.max(60, Math.min(900, Math.round(sel.h * factor)));
+      if (sel.geo === 'square' || sel.geo === 'circle') sel.h = sel.w;
+      sel.x = Math.round(cx - sel.w / 2);
+      sel.y = Math.round(cy - sel.h / 2);
+      window.BoardSync.send('shape_update', sel);
+      scheduleCloudSave();
+      requestRender();
+    };
+    el.querySelector('#geo2dSizeMinus').addEventListener('click', () => sizeStep(0.85));
+    el.querySelector('#geo2dSizePlus').addEventListener('click', () => sizeStep(1.18));
+    el.querySelector('#geo2dCloneBtn').addEventListener('click', () => duplicateSelectedObjects());
+    el.querySelector('#geo2dDeleteBtn').addEventListener('click', () => deleteSelectedObject());
+  }
+
+  function positionGeo2dControls() {
+    const sel = selectedGeo2d();
+    if (!sel || !isTeacher()) {
+      if (geo2dControlsEl) geo2dControlsEl.style.display = 'none';
+      geo2dControlsKey = null;
+      return;
+    }
+    const el = ensureGeo2dControls();
+    const anim = sel.anim || {};
+    const key = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1);
+    if (geo2dControlsKey !== key) refreshGeo2dControls();
+    const prog = el.querySelector('#geo2dProgress');
+    if (prog) prog.textContent = Math.round(GEO2D.clamp01(anim.t) * 100) + '%';
+    const rect = canvas.getBoundingClientRect();
+    const cx = sel.x + sel.w / 2;
+    const rad = Math.hypot(sel.w, sel.h) / 2;
+    const sx = cx * viewport.zoom + viewport.panX;
+    const sy = (sel.y + sel.h / 2 + rad) * viewport.zoom + viewport.panY + 64;
+    el.style.left = Math.max(8, Math.min(window.innerWidth - 340, rect.left + sx - 170)) + 'px';
+    el.style.top = Math.min(window.innerHeight - 60, rect.top + sy) + 'px';
+    el.style.display = 'flex';
   }
 
   function drawTextObject(tx) {
@@ -4408,7 +4921,7 @@
     // drag move, handles resize) — before, pointer presses in the 3D
     // tab fell through and did nothing, so a deployed shape could not
     // be dragged, resized or even selected until switching to Select.
-    if (uiState.activeTab === 'select' || uiState.activeTab === 'instruments' || uiState.activeTab === '3d') {
+    if (uiState.activeTab === 'select' || uiState.activeTab === 'instruments' || uiState.activeTab === 'shapes') {
       // v4.10: 3D fill mode — a colour is armed from the floating 3D toolbar;
       // tapping a 3D face fills that face instead of moving the shape.
       // The colour stays armed so several faces can be coloured in a row.
@@ -4429,7 +4942,7 @@
       }
       // Check selection handles on currently selected object (not for a multi-selection: drag moves it)
       let handleHit = multiActive ? null : hitTestSelectionHandles(wx, wy);
-      if (uiState.activeTab === '3d' && !(selectedObject && selectedObject.category === 'shape3d')) handleHit = null;
+      if (uiState.activeTab === 'shapes' && !(selectedObject && (selectedObject.category === 'shape3d' || selectedObject.category === 'shape'))) handleHit = null; // v6.0
       // v4.3: a locked frame has no handles to grab — ignore handle hits on it.
       if (handleHit && selectedObject && selectedObject.category === 'frame') {
         const lockedFr = findObject('frame', selectedObject.id);
@@ -4453,7 +4966,7 @@
 
       // Check clicking any object on the board
       let objHit = hitTestBoardObjects(wx, wy);
-      if (uiState.activeTab === '3d' && objHit && objHit.category !== 'shape3d') objHit = null;
+      if (uiState.activeTab === 'shapes' && objHit && objHit.category !== 'shape3d' && objHit.category !== 'shape') objHit = null; // v6.0
       // v5.8: overlapping 3D shapes — a repeated click at the same spot
       // (or Alt-click) cycles selection to the shape underneath, so the
       // bottom one can be moved/deleted without moving the top one.
@@ -4468,6 +4981,27 @@
           const target = curIdx >= 0 ? stack[(curIdx + 1) % stack.length] : stack[1];
           objHit = { category: 'shape3d', id: target.id, obj: target };
           showToast('Selected ' + (S3D_KIND_LABELS[target.kind] || '3D shape') +
+            ' underneath (' + (stack.indexOf(target) + 1) + ' of ' + stack.length + ')');
+        }
+        s3dLastClick = { x: wx, y: wy, time: now };
+      }
+      // v6.0: same overlap cycling for 2D shapes — repeated click (or
+      // Alt-click) at the same spot selects the shape underneath.
+      if (objHit && objHit.category === 'shape') {
+        const stack = board.shapes.filter((sh) => {
+          const scx = sh.x + sh.w / 2, scy = sh.y + sh.h / 2;
+          const local = sh.rotation ? unrotatePoint(wx, wy, scx, scy, sh.rotation) : { x: wx, y: wy };
+          return local.x >= sh.x && local.x <= sh.x + sh.w && local.y >= sh.y && local.y <= sh.y + sh.h;
+        }).reverse();
+        const now = Date.now();
+        const repeated = s3dLastClick && now - s3dLastClick.time < 700 &&
+          Math.hypot(wx - s3dLastClick.x, wy - s3dLastClick.y) < 8 / viewport.zoom;
+        if (stack.length > 1 && (altHeld || repeated)) {
+          const curIdx = stack.findIndex((o) => selectedObject &&
+            selectedObject.category === 'shape' && selectedObject.id === o.id);
+          const target = curIdx >= 0 ? stack[(curIdx + 1) % stack.length] : stack[1];
+          objHit = { category: 'shape', id: target.id, obj: target };
+          showToast('Selected ' + (GEO2D.isGeo(target) ? GEO2D.LABELS[target.geo] : 'shape') +
             ' underneath (' + (stack.indexOf(target) + 1) + ' of ' + stack.length + ')');
         }
         s3dLastClick = { x: wx, y: wy, time: now };
@@ -4543,9 +5077,26 @@
         return;
       }
 
-      if (uiState.activeTab === '3d') {
+      if (uiState.activeTab === 'shapes') {
+        // v6.0: empty-board drag in 2D mode draws the selected geometry
+        // shape; in 3D mode it just deselects (solids insert by tap).
         selectedObject = null;
         multiActive = false; multiSelection = [];
+        if (uiState.shapesMode === '2d') {
+          pushHistory();
+          const def = GEO2D.DEFAULT_CM[uiState.geo2dKind];
+          interaction = {
+            type: 'draw_shape', startWx: wx, startWy: wy,
+            preview: {
+              id: uid('shape'), shapeType: GEO2D.FALLBACK_TYPE[uiState.geo2dKind],
+              geo: uiState.geo2dKind, x: wx, y: wy, w: 4, h: 4, rotation: 0,
+              fill: uiState.shapeNoFill ? 'transparent' : uiState.shapeFill,
+              stroke: uiState.shapeStroke, strokeWidth: uiState.shapeStrokeWidth,
+              anim: { mode: null, t: 0, playing: false, speed: 1 },
+              _defW: def.w * GEO2D.PX, _defH: def.h * GEO2D.PX
+            }
+          };
+        }
         updateReadouts();
         requestRender();
         return;
@@ -4663,41 +5214,6 @@
           color: uiState.penColor,
           width: isHi ? uiState.penWidth * 4.2 : uiState.penWidth,
           points: [{ x: snapPt.x, y: snapPt.y }]
-        }
-      };
-      requestRender();
-      return;
-    }
-
-    if (uiState.activeTab === 'shapes') {
-      pushHistory();
-      selectedObject = null;
-      // v4: lines live under Shapes — if a line type was picked last, drag draws a line, not a shape.
-      if (uiState.drawLineMode) {
-        const snapPt = maybeSnapToRulerEdge(wx, wy);
-        if (uiState.lineType === 'measure') {
-          interaction = { type: 'draw_stroke', preview: { id: uid('meas'), kind: 'measure', x1: snapPt.x, y1: snapPt.y, x2: snapPt.x, y2: snapPt.y, color: uiState.lineColor, width: uiState.lineWidth } };
-        } else {
-          interaction = { type: 'draw_line', preview: { id: uid('line'), type: uiState.lineType, x1: snapPt.x, y1: snapPt.y, x2: snapPt.x, y2: snapPt.y, color: uiState.lineColor, width: uiState.lineWidth, dashed: uiState.lineDashed } };
-        }
-        requestRender();
-        return;
-      }
-      interaction = {
-        type: 'draw_shape',
-        startWx: wx,
-        startWy: wy,
-        preview: {
-          id: uid('shape'),
-          shapeType: uiState.shapeType,
-          x: wx,
-          y: wy,
-          w: 4,
-          h: 4,
-          rotation: 0,
-          fill: uiState.shapeNoFill ? 'transparent' : uiState.shapeFill,
-          stroke: uiState.shapeStroke,
-          strokeWidth: uiState.shapeStrokeWidth
         }
       };
       requestRender();
@@ -5184,6 +5700,13 @@
         nh = bottom - ny;
       }
 
+      // v6.0: square/circle keep equal sides while resizing
+      if (obj.geo === 'square' || obj.geo === 'circle') {
+        const side = Math.max(nw, nh);
+        if (h.includes('w')) nx = orig.x + orig.w - side;
+        if (h.includes('n')) ny = orig.y + orig.h - side;
+        nw = side; nh = side;
+      }
       obj.x = nx;
       obj.y = ny;
       obj.w = nw;
@@ -5244,6 +5767,7 @@
       p.y = Math.min(interaction.startWy, wy);
       p.w = Math.max(12, Math.abs(wx - interaction.startWx));
       p.h = Math.max(12, Math.abs(wy - interaction.startWy));
+      if (p.geo === 'square' || p.geo === 'circle') { p.w = p.h = Math.max(p.w, p.h); } // v6.0
       requestRender();
       return;
     }
@@ -5421,9 +5945,12 @@
       }
     } else if (act.type === 'draw_shape' && act.preview) {
       if (act.preview.w < 16 && act.preview.h < 16) {
-        act.preview.w = 140;
-        act.preview.h = 100;
+        act.preview.w = act.preview._defW || 140; // v6.0: tap = default size
+        act.preview.h = act.preview._defH || 100;
+        act.preview.x -= act.preview.w / 2;
+        act.preview.y -= act.preview.h / 2;
       }
+      delete act.preview._defW; delete act.preview._defH;
       board.shapes.push(act.preview);
       selectedObject = { category: 'shape', id: act.preview.id };
       window.BoardSync.send('shape_add', act.preview);
@@ -5833,6 +6360,7 @@
         else if (k === 'l') { switchTab('pen'); selectPenSubTool('laser'); }
         else if (k === 'e') { switchTab('pen'); selectPenSubTool('eraser'); }
         else if (k === 's') switchTab('shapes');
+        else if (k === 'n') switchTab('lines'); // v6.0: Lines has its own dock icon
         else if (k === 'f') switchTab('frames');
         else if (k === 'i') switchTab('instruments');
         else if (k === 't') switchTab('textbox');
@@ -5913,6 +6441,267 @@
     cachedPenCursorVal = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '") ' + c + ' ' + c + ', crosshair';
     return cachedPenCursorVal;
   }
+
+  // ---------------------------------------------------------
+  // v6.0 2D GEOMETRY SHAPES — pure functions only (no DOM,
+  // canvas or board-state references, so shapes-v600-test.js
+  // can extract this block verbatim and run it in Node).
+  // A geo shape lives in board.shapes as
+  // {id, shapeType:<old stamp type>, geo:<kind>, x, y, w, h,
+  //  rotation, fill, stroke, strokeWidth, anim:{mode,t,playing,speed}}
+  // so existing shape_add/shape_update/object_delete sync and
+  // move/resize/rotate/clone machinery work unchanged, and old
+  // clients still draw the closest old stamp shape.
+  // Board scale: 30 px = 1 cm (PX_PER_CM).
+  // @geo2d-start
+  const GEO2D = (function () {
+    'use strict';
+    var PX = 30; // px per cm
+    var KINDS = ['rectangle', 'square', 'trapezium', 'parallelogram', 'rhombus', 'circle'];
+    var LABELS = {
+      rectangle: 'Rectangle', square: 'Square', trapezium: 'Trapezium',
+      parallelogram: 'Parallelogram', rhombus: 'Rhombus', circle: 'Circle'
+    };
+    // Default sizes in cm — chosen so every measurement is a whole
+    // number for class: rect 8x5, square 5, trapezium 3/9 h4 leg5,
+    // parallelogram base8 h4 side5, rhombus diagonals 8/6 side5,
+    // circle r3.
+    var DEFAULT_CM = {
+      rectangle: { w: 8, h: 5 }, square: { w: 5, h: 5 },
+      trapezium: { w: 9, h: 4 }, parallelogram: { w: 11, h: 4 },
+      rhombus: { w: 8, h: 6 }, circle: { w: 6, h: 6 }
+    };
+    // Closest pre-v6.0 stamp type, so old clients still draw something.
+    var FALLBACK_TYPE = {
+      rectangle: 'rect', square: 'rect', trapezium: 'trapezium',
+      parallelogram: 'diamond', rhombus: 'diamond', circle: 'ellipse'
+    };
+    function clamp01(t) { return Math.max(0, Math.min(1, t || 0)); }
+    function fmt(n) {
+      var v = Math.round(n * 100) / 100;
+      return String(v);
+    }
+    function isGeo(sh) { return !!(sh && KINDS.indexOf(sh.geo) >= 0); }
+    // Parallelogram horizontal skew (px): fixed ratio of height so the
+    // shape stays a parallelogram at any resize. Default: h=4cm, skew=3cm.
+    function skewPx(sh) { return Math.min(sh.h * 0.75, sh.w * 0.45); }
+    // Trapezium top inset each side (px). Default: bottom 9, top 3, inset 3.
+    function insetPx(sh) { return sh.w / 3; }
+
+    // Vertices in unrotated board coords, clockwise from top-left area.
+    function vertices(sh) {
+      var x = sh.x, y = sh.y, w = sh.w, h = sh.h;
+      switch (sh.geo) {
+        case 'rectangle': case 'square':
+          return [{ x: x, y: y }, { x: x + w, y: y }, { x: x + w, y: y + h }, { x: x, y: y + h }];
+        case 'parallelogram': {
+          var s = skewPx(sh);
+          return [{ x: x + s, y: y }, { x: x + w, y: y }, { x: x + w - s, y: y + h }, { x: x, y: y + h }];
+        }
+        case 'trapezium': {
+          var i = insetPx(sh);
+          return [{ x: x + i, y: y }, { x: x + w - i, y: y }, { x: x + w, y: y + h }, { x: x, y: y + h }];
+        }
+        case 'rhombus':
+          return [{ x: x + w / 2, y: y }, { x: x + w, y: y + h / 2 },
+                  { x: x + w / 2, y: y + h }, { x: x, y: y + h / 2 }];
+        default: return null; // circle
+      }
+    }
+    function sideLengthsPx(sh) {
+      var v = vertices(sh);
+      if (!v) return [];
+      return v.map(function (p, i) {
+        var q = v[(i + 1) % v.length];
+        return Math.hypot(q.x - p.x, q.y - p.y);
+      });
+    }
+    function radiusPx(sh) { return sh.w / 2; }
+    function perimeterCm(sh) {
+      if (sh.geo === 'circle') return 2 * Math.PI * radiusPx(sh) / PX;
+      return sideLengthsPx(sh).reduce(function (a, b) { return a + b; }, 0) / PX;
+    }
+    function polygonAreaCm2(v) {
+      var a = 0;
+      for (var i = 0; i < v.length; i++) {
+        var p = v[i], q = v[(i + 1) % v.length];
+        a += p.x * q.y - q.x * p.y;
+      }
+      return Math.abs(a / 2) / (PX * PX);
+    }
+    function areaCm2(sh) {
+      if (sh.geo === 'circle') { var r = radiusPx(sh) / PX; return Math.PI * r * r; }
+      return polygonAreaCm2(vertices(sh));
+    }
+    function anglesDeg(sh) {
+      var v = vertices(sh);
+      if (!v) return [];
+      return v.map(function (p, i) {
+        var a = v[(i + v.length - 1) % v.length], b = v[(i + 1) % v.length];
+        var v1 = { x: a.x - p.x, y: a.y - p.y }, v2 = { x: b.x - p.x, y: b.y - p.y };
+        var cos = (v1.x * v2.x + v1.y * v2.y) /
+          (Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y) || 1);
+        return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+      });
+    }
+    // Named dimensions in cm for labels/formulas.
+    function dimsCm(sh) {
+      var w = sh.w / PX, h = sh.h / PX;
+      var sides = sideLengthsPx(sh).map(function (s) { return s / PX; });
+      switch (sh.geo) {
+        case 'rectangle': return { l: w, b: h };
+        case 'square': return { a: w };
+        case 'parallelogram': return { base: w - skewPx(sh) / PX, height: h, side: sides[1] };
+        case 'trapezium': return { top: w - 2 * insetPx(sh) / PX, bottom: w, height: h, leg: sides[1] };
+        case 'rhombus': return { d1: w, d2: h, side: sides[0] };
+        case 'circle': return { r: w / 2, d: w };
+        default: return {};
+      }
+    }
+    function perimeterFormula(sh) {
+      var d = dimsCm(sh), P = perimeterCm(sh);
+      switch (sh.geo) {
+        case 'rectangle': return { symbolic: '2(l + b)', numeric: '2(' + fmt(d.l) + ' + ' + fmt(d.b) + ')', total: P };
+        case 'square': return { symbolic: '4a', numeric: '4 × ' + fmt(d.a), total: P };
+        case 'parallelogram': return { symbolic: '2(base + side)', numeric: '2(' + fmt(d.base) + ' + ' + fmt(d.side) + ')', total: P };
+        case 'rhombus': return { symbolic: '4a', numeric: '4 × ' + fmt(d.side), total: P };
+        case 'trapezium': return { symbolic: 'a + b + c + d', numeric: fmt(d.top) + ' + ' + fmt(d.leg) + ' + ' + fmt(d.bottom) + ' + ' + fmt(d.leg), total: P };
+        case 'circle': return { symbolic: '2πr', numeric: '2 × π × ' + fmt(d.r), total: P };
+        default: return { symbolic: '', numeric: '', total: P };
+      }
+    }
+    function areaFormula(sh) {
+      var d = dimsCm(sh), A = areaCm2(sh);
+      switch (sh.geo) {
+        case 'rectangle': return { symbolic: 'l × b', numeric: fmt(d.l) + ' × ' + fmt(d.b), total: A };
+        case 'square': return { symbolic: 'a × a', numeric: fmt(d.a) + ' × ' + fmt(d.a), total: A };
+        case 'parallelogram': return { symbolic: 'base × height', numeric: fmt(d.base) + ' × ' + fmt(d.height), total: A };
+        case 'trapezium': return { symbolic: '½(a + b) × h', numeric: '½(' + fmt(d.top) + ' + ' + fmt(d.bottom) + ') × ' + fmt(d.height), total: A };
+        case 'rhombus': return { symbolic: '½ × d₁ × d₂', numeric: '½ × ' + fmt(d.d1) + ' × ' + fmt(d.d2), total: A };
+        case 'circle': return { symbolic: 'πr²', numeric: 'π × ' + fmt(d.r) + '²', total: A };
+        default: return { symbolic: '', numeric: '', total: A };
+      }
+    }
+    // Point at arc-distance distPx along the boundary, clockwise from
+    // vertex 0 (circle: from top). Returns {x, y, side} side = index of
+    // the side being walked (-1 for circle).
+    function pointAtPerimeter(sh, distPx) {
+      var total = perimeterCm(sh) * PX;
+      var d = Math.max(0, Math.min(total, distPx));
+      if (sh.geo === 'circle') {
+        var cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = radiusPx(sh);
+        var ang = -Math.PI / 2 + d / r;
+        return { x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang), side: -1 };
+      }
+      var v = vertices(sh), sides = sideLengthsPx(sh);
+      for (var i = 0; i < v.length; i++) {
+        if (d <= sides[i] || i === v.length - 1) {
+          var p = v[i], q = v[(i + 1) % v.length];
+          var f = sides[i] ? Math.min(1, d / sides[i]) : 0;
+          return { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, side: i };
+        }
+        d -= sides[i];
+      }
+      return { x: v[0].x, y: v[0].y, side: 0 };
+    }
+    // Unit-square grid for rectangle/square area filling. Cols/rows are
+    // whole cm when dimensions are whole; after a free resize the cells
+    // scale so they still tile exactly (count stays honest).
+    function unitGrid(sh) {
+      var cols = Math.max(1, Math.round(sh.w / PX));
+      var rows = Math.max(1, Math.round(sh.h / PX));
+      return { cols: cols, rows: rows, total: cols * rows, cellW: sh.w / cols, cellH: sh.h / rows };
+    }
+    // Parallelogram cut-and-slide: left triangle + how far it slides.
+    function parallelogramCut(sh) {
+      var v = vertices(sh), s = skewPx(sh);
+      return {
+        triangle: [v[3], v[0], { x: sh.x + s, y: sh.y + sh.h }],
+        slideDx: sh.w - s
+      };
+    }
+    // Trapezium duplicate rotated by angle (0..π) about the midpoint of
+    // the right leg; at π the pair forms a parallelogram (a+b) × h.
+    function trapeziumCopy(sh, angle) {
+      var v = vertices(sh);
+      var mx = (v[1].x + v[2].x) / 2, my = (v[1].y + v[2].y) / 2;
+      var c = Math.cos(angle), s = Math.sin(angle);
+      return v.map(function (p) {
+        var dx = p.x - mx, dy = p.y - my;
+        return { x: mx + dx * c - dy * s, y: my + dx * s + dy * c };
+      });
+    }
+    // Rhombus: 4 diagonal triangles and their targets tiling a
+    // d1 × (d2/2) rectangle with the same centre (area preserved).
+    function rhombusTriangles(sh) {
+      var v = vertices(sh);
+      var c = { x: sh.x + sh.w / 2, y: sh.y + sh.h / 2 };
+      return [
+        [v[0], v[1], c], [v[1], v[2], c], [v[2], v[3], c], [v[3], v[0], c]
+      ];
+    }
+    function rhombusRectTargets(sh) {
+      var x0 = sh.x, y0 = sh.y + sh.h / 4; // rectangle d1 wide, d2/2 tall
+      var hw = sh.w / 2, hh = sh.h / 2;
+      // Two columns (each hw wide, hh tall), each split into 2 triangles
+      // with legs hw (=d1/2) and hh (=d2/2) — congruent to the source.
+      return [
+        [{ x: x0, y: y0 }, { x: x0 + hw, y: y0 }, { x: x0, y: y0 + hh }],
+        [{ x: x0 + hw, y: y0 }, { x: x0 + hw, y: y0 + hh }, { x: x0, y: y0 + hh }],
+        [{ x: x0 + hw, y: y0 }, { x: x0 + sh.w, y: y0 }, { x: x0 + hw, y: y0 + hh }],
+        [{ x: x0 + sh.w, y: y0 }, { x: x0 + sh.w, y: y0 + hh }, { x: x0 + hw, y: y0 + hh }]
+      ];
+    }
+    // Circle sectors: source wedges (apex + arc points) and the classic
+    // alternating up/down strip targets forming ≈ πr × r rectangle.
+    function circleSectors(sh, n) {
+      var cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = radiusPx(sh);
+      var wedges = [];
+      for (var i = 0; i < n; i++) {
+        var a0 = -Math.PI / 2 + (i / n) * Math.PI * 2;
+        var a1 = -Math.PI / 2 + ((i + 1) / n) * Math.PI * 2;
+        var pts = [{ x: cx, y: cy }];
+        for (var k = 0; k <= 4; k++) {
+          var a = a0 + (a1 - a0) * k / 4;
+          pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+        }
+        wedges.push(pts);
+      }
+      return wedges;
+    }
+    function sectorTargets(sh, n) {
+      var cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = radiusPx(sh);
+      var stripW = Math.PI * r; // half circumference
+      var step = stripW / (n / 2);
+      var wedges = [];
+      for (var i = 0; i < n; i++) {
+        var pair = Math.floor(i / 2);
+        var up = (i % 2 === 0);
+        var apexX = cx - stripW / 2 + pair * step + step / 2;
+        var apexY = up ? cy + r / 2 : cy - r / 2;
+        var pts = [{ x: apexX, y: apexY }];
+        for (var k = 0; k <= 4; k++) {
+          var a = (up ? -Math.PI / 2 : Math.PI / 2) + (k / 4 - 0.5) * (Math.PI * 2 / n);
+          pts.push({ x: apexX + r * Math.cos(a), y: apexY + r * Math.sin(a) });
+        }
+        wedges.push(pts);
+      }
+      return wedges;
+    }
+    return {
+      PX: PX, KINDS: KINDS, LABELS: LABELS, DEFAULT_CM: DEFAULT_CM,
+      FALLBACK_TYPE: FALLBACK_TYPE, clamp01: clamp01, fmt: fmt, isGeo: isGeo,
+      vertices: vertices, sideLengthsPx: sideLengthsPx, radiusPx: radiusPx,
+      perimeterCm: perimeterCm, areaCm2: areaCm2, polygonAreaCm2: polygonAreaCm2,
+      anglesDeg: anglesDeg, dimsCm: dimsCm,
+      perimeterFormula: perimeterFormula, areaFormula: areaFormula,
+      pointAtPerimeter: pointAtPerimeter, unitGrid: unitGrid,
+      parallelogramCut: parallelogramCut, trapeziumCopy: trapeziumCopy,
+      rhombusTriangles: rhombusTriangles, rhombusRectTargets: rhombusRectTargets,
+      circleSectors: circleSectors, sectorTargets: sectorTargets
+    };
+  })();
+  // @geo2d-end
 
   // ---------------------------------------------------------
   // v4.10 3D SHAPES — geometry (pure functions only: no DOM,
@@ -9222,7 +10011,7 @@ const GeoSolids3D = (function () {
     // tab visits. selectPenSubTool runs first here, so an explicit choice
     // made right after (keyboard 'e'/'l'/'p') still wins.
     if (tabName === 'pen') selectPenSubTool('pen');
-    if (tabName !== 'select' && tabName !== '3d' && s3dFillColor) {
+    if (tabName !== 'select' && tabName !== 'shapes' && s3dFillColor) {
       s3dFillColor = null;
       refreshShape3dControls();
     }
@@ -9465,9 +10254,29 @@ const GeoSolids3D = (function () {
     const btnInsertShapeNow = document.getElementById('btnInsertShapeNow');
     if (btnInsertShapeNow) {
       btnInsertShapeNow.addEventListener('click', () => {
-        insertShapeCentered(uiState.shapeType);
+        insertGeo2d(uiState.geo2dKind); // v6.0
       });
     }
+    // v6.0: Shapes panel 2D/3D toggle + 2D geometry shape buttons
+    document.querySelectorAll('[data-shapes-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        uiState.shapesMode = btn.getAttribute('data-shapes-mode');
+        document.querySelectorAll('[data-shapes-mode]').forEach((b) =>
+          b.classList.toggle('active', b === btn));
+        const c2 = document.getElementById('shapes2dCluster');
+        const c3 = document.getElementById('shapes3dCluster');
+        if (c2) c2.style.display = uiState.shapesMode === '2d' ? 'flex' : 'none';
+        if (c3) c3.style.display = uiState.shapesMode === '3d' ? 'flex' : 'none';
+      });
+    });
+    document.querySelectorAll('[data-geo2d-kind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        uiState.geo2dKind = btn.getAttribute('data-geo2d-kind');
+        document.querySelectorAll('[data-geo2d-kind]').forEach((b) =>
+          b.classList.toggle('active', b === btn));
+        insertGeo2d(uiState.geo2dKind);
+      });
+    });
 
     const shapeFillPicker = document.getElementById('shapeFillPicker');
     if (shapeFillPicker) {
