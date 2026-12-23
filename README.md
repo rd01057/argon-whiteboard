@@ -1,4 +1,30 @@
-# Geo Board — Geometry Whiteboard v6.2
+# Geo Board — Geometry Whiteboard v6.3
+
+## v6.3 — what is new (Rahul's list, 2026-12-23 evening)
+
+- **Realistic volume demonstrations for every solid**, adapted from
+  the vetted other-AI lab with its faults fixed: wooden unit blocks
+  with partial cut blocks for fractional sizes (cube/cuboid),
+  triangular slice stacking (triangular prism, equilateral as on the
+  board), circular discs clipped inside the glass plus steel-tap
+  water filling (cylinder), glass cone pouring exactly ⅓ → ⅔ → full
+  into a matching cylinder, sphere/hemisphere lowering into its
+  matching cylinder with displaced volume exactly ⅔ and a comparison
+  bar. Ruler ticks, graduations, meniscus/ripples/bubbles, formula
+  revealed last with terms highlighted, litres to 3 decimals
+  (24 cm³ = 0.024 L), layer counter correct, labels clamped inside
+  the demo box on small phones, each solid uses its own typed
+  dimensions. Students see the same progress live.
+- **Scaling ×8 and Same-volume demos removed** from the volume picker.
+- **Perimeter Unroll at the base**: the bottom side stays anchored
+  and the shape opens from the base into one straight line along the
+  base line, smoother easing. Circle peels from its bottom point.
+- **Reroll instead of Step**: ↩ Reroll rolls the straight line back
+  into the shape (2D toolbar) and rolls volume demos back to the
+  start (3D toolbar). No Step button anywhere.
+- **2D fill colours in the shape toolbar**: colour swatches plus
+  **No colour** (transparent), synced to students; saved boards keep
+  their existing fill.
 
 ## v6.2 — what is new (Rahul's list, 2026-12-23 evening)
 

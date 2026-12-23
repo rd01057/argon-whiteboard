@@ -2421,9 +2421,10 @@
       const last = geo2dAnimClock.get(sh.id) || now;
       geo2dAnimClock.set(sh.id, now);
       const dt = Math.min(100, now - last);
+      const dir = sh.anim.dir === -1 ? -1 : 1; // v6.3 Reroll
       sh.anim.t = GEO2D.clamp01((sh.anim.t || 0) +
-        dt * (sh.anim.speed || 1) / geo2dAnimDuration(sh.anim.mode));
-      if (sh.anim.t >= 1) {
+        dir * dt * (sh.anim.speed || 1) / geo2dAnimDuration(sh.anim.mode));
+      if ((dir > 0 && sh.anim.t >= 1) || (dir < 0 && sh.anim.t <= 0)) {
         sh.anim.playing = false;
         anyPlaying = board.shapes.some((s) => GEO2D.isGeo(s) && s.anim && s.anim.playing);
         if (isTeacher()) {
@@ -2872,7 +2873,19 @@
     html += btn('geo2dUnrollBtn',
       anim.mode === 'unroll' && anim.playing ? '⏸ Unroll' : '▶ Unroll',
       'Perimeter unroll — boundary straightens into one line', anim.mode === 'unroll');
-    html += btn('geo2dStepBtn', 'Step ▸', 'Advance animation one step', false);
+    html += btn('geo2dRerollBtn', '↩ Reroll',
+      'Roll the straight line back into the shape', anim.dir === -1 && anim.playing);
+    // v6.3 fill colours + no colour, right in the shape toolbar
+    html += '<span style="display:flex;align-items:center;gap:4px;white-space:nowrap;">Fill ' +
+      GEO2D.FILL_COLORS.map((c) => {
+        const activeFill = GEO2D.normalizeFill(sel.fill) === c;
+        const bg = c === 'transparent'
+          ? 'repeating-conic-gradient(#cbd5e1 0% 25%, #ffffff 0% 50%) 0 0/10px 10px' : c;
+        return '<button type="button" data-geo2d-fill="' + c + '" title="' +
+          (c === 'transparent' ? 'No colour' : 'Fill ' + c) +
+          '" style="width:22px;height:22px;border-radius:50%;cursor:pointer;padding:0;background:' + bg +
+          ';border:' + (activeFill ? '3px solid #059669' : '2px solid #94a3b8') + ';"></button>';
+      }).join('') + '</span>';
     html += btn('geo2dSpeedBtn', 'Speed ×' + (anim.speed || 1), 'Animation speed', false);
     html += '<span id="geo2dProgress" style="white-space:nowrap;font-weight:700;">' +
       Math.round(GEO2D.clamp01(anim.t) * 100) + '%</span>';
@@ -2894,15 +2907,16 @@
     el.innerHTML = html;
     el.style.display = 'flex';
     geo2dControlsKey = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1) +
-      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {});
+      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {}) +
+      '|' + GEO2D.normalizeFill(sel.fill);
     const toggleMode = (mode) => {
       const a = sel.anim || {};
-      if (a.mode === mode && a.playing) {
+      if (a.mode === mode && a.playing && a.dir !== -1) {
         geo2dSetAnim(sel, { playing: false }); // pause mid-way
       } else if (a.mode === mode && a.t > 0 && a.t < 1) {
-        geo2dSetAnim(sel, { playing: true }); // resume
+        geo2dSetAnim(sel, { playing: true, dir: 1 }); // resume forward
       } else {
-        geo2dSetAnim(sel, { mode: mode, t: 0, playing: true }); // restart
+        geo2dSetAnim(sel, { mode: mode, t: 0, playing: true, dir: 1 }); // restart
       }
     };
     el.querySelector('#geo2dPerimeterBtn').addEventListener('click', () => toggleMode('perimeter'));
@@ -2930,11 +2944,23 @@
       });
       input.addEventListener('keydown', (e) => { e.stopPropagation(); });
     });
-    el.querySelector('#geo2dStepBtn').addEventListener('click', () => {
+    el.querySelector('#geo2dRerollBtn').addEventListener('click', () => {
       const a = sel.anim || {};
-      geo2dSetAnim(sel, {
-        mode: a.mode || 'perimeter', playing: false,
-        t: GEO2D.clamp01((a.mode ? a.t || 0 : 0) + 0.1)
+      // Roll back into the shape: from current unroll position, or
+      // from the full straight line if it was not unrolled yet.
+      const fromT = (a.mode === 'unroll' && a.t > 0) ? a.t : 1;
+      geo2dSetAnim(sel, { mode: 'unroll', t: fromT, playing: true, dir: -1 });
+    });
+    el.querySelectorAll('[data-geo2d-fill]').forEach((btnEl) => {
+      btnEl.addEventListener('click', () => {
+        pushHistory();
+        sel.fill = btnEl.getAttribute('data-geo2d-fill');
+        uiState.shapeNoFill = sel.fill === 'transparent';
+        if (!uiState.shapeNoFill) uiState.shapeFill = sel.fill;
+        window.BoardSync.send('shape_update', sel);
+        scheduleCloudSave();
+        refreshGeo2dControls();
+        requestRender();
       });
     });
     el.querySelector('#geo2dSpeedBtn').addEventListener('click', () => {
@@ -2974,7 +3000,8 @@
     const el = ensureGeo2dControls();
     const anim = sel.anim || {};
     const key = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1) +
-      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {});
+      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {}) +
+      '|' + GEO2D.normalizeFill(sel.fill) + '|' + (anim.dir || 1);
     const typing = el.contains(document.activeElement) &&
       document.activeElement.tagName === 'INPUT';
     if (geo2dControlsKey !== key && !typing) {
@@ -6916,40 +6943,65 @@
       });
       return { pieces: out, totalCm: total };
     }
-    // ---- v6.2 perimeter unroll redo: the shape OPENS step by step.
-    // Wire-frame hinge unfolding: side 0 stays anchored; then each
-    // following side (with the rest of the chain attached) rotates
-    // about its hinge vertex until it lies in line with side 0, one
-    // hinge at a time. At t=0 segments are the original sides; at
-    // t=1 all sides form one straight line, lengths preserved.
-    // Circle: the arc straightens progressively, straight part
-    // tangent to the remaining arc, total length = 2πr preserved.
+    // ---- v6.3 perimeter unroll at the BASE (Rahul): the bottom
+    // side stays anchored in place and the rest of the wire frame
+    // hinges open one side at a time (smootherstep easing, slight
+    // overlap between hinges) until every side lies in one straight
+    // line along the base line, extending from the base. Reroll is
+    // the same layout with t running 1 -> 0. Circle: the arc peels
+    // from the bottom point, straight part lying along the base
+    // tangent, total length 2πr preserved.
+    function smoother01(x) {
+      x = clamp01(x);
+      return x * x * x * (x * (x * 6 - 15) + 10);
+    }
     function unrollHingeLayout(sh, t) {
       t = clamp01(t);
       if (sh.geo === 'circle') {
         var cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2, r = radiusPx(sh);
         var totalPx = 2 * Math.PI * r;
-        var a = -Math.PI / 2 + t * Math.PI * 2; // tangent point
-        var px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
-        // tangent direction of travel; straight part trails behind it
-        var tx = -Math.sin(a), ty = Math.cos(a);
         var straight = t * totalPx;
-        return { circle: true, totalCm: totalPx / PX,
-          arc: { cx: cx, cy: cy, r: r, start: a, end: a + (1 - t) * Math.PI * 2 },
-          segments: straight > 0 ? [{ x1: px - tx * straight, y1: py - ty * straight,
-            x2: px, y2: py, colorIndex: 0,
-            label: '2πr = ' + fmt(totalPx / PX), lenCm: totalPx / PX, opened: t }] : [] };
+        var bx = cx, by = cy + r; // bottom point = base anchor
+        return { circle: true, totalCm: totalPx / PX, baseAnchored: true,
+          arc: { cx: cx, cy: cy, r: r, start: Math.PI / 2,
+            end: Math.PI / 2 + (1 - t) * Math.PI * 2 },
+          segments: straight > 0 ? [{ x1: bx, y1: by,
+            x2: bx + straight, y2: by, colorIndex: 0,
+            label: '2πr = ' + fmt(totalPx / PX), lenCm: totalPx / PX,
+            opened: t }] : [] };
       }
       var v = vertices(sh), n = v.length;
       var lens = sideLengthsPx(sh);
-      var baseAng = Math.atan2(v[1].y - v[0].y, v[1].x - v[0].x);
-      var origAng = [];
+      // Base side = bottom-most side (largest midpoint y; ties go to
+      // the more horizontal / longer side, e.g. rhombus diagonals).
+      var baseIdx = 0, bestScore = -Infinity;
       for (var i = 0; i < n; i++) {
-        var q = v[(i + 1) % n];
-        origAng.push(Math.atan2(q.y - v[i].y, q.x - v[i].x));
+        var q0 = v[(i + 1) % n];
+        var midY = (v[i].y + q0.y) / 2;
+        var horiz = Math.abs(q0.x - v[i].x);
+        var score = midY * 1000 + horiz;
+        if (score > bestScore) { bestScore = score; baseIdx = i; }
       }
-      // Relative turn at each hinge (how much side i is bent vs side i-1),
-      // normalised to (-PI, PI]. Opening hinge i removes its turn.
+      // Traverse starting along the base from its left end to its
+      // right end, then continue around the polygon the way that
+      // goes up from the base (reverse order when the polygon's own
+      // base direction is right-to-left, as for a rectangle).
+      var a0 = v[baseIdx], b0 = v[(baseIdx + 1) % n];
+      var order = []; // [{from, to, sideIndex}] in traversal order
+      if (b0.x >= a0.x) {
+        for (var k = 0; k < n; k++) {
+          var si = (baseIdx + k) % n;
+          order.push({ from: v[si], to: v[(si + 1) % n], sideIndex: si });
+        }
+      } else {
+        for (var k2 = 0; k2 < n; k2++) {
+          var sj = ((baseIdx - k2) % n + n) % n;
+          order.push({ from: v[(sj + 1) % n], to: v[sj], sideIndex: sj });
+        }
+      }
+      var origAng = order.map(function (o) {
+        return Math.atan2(o.to.y - o.from.y, o.to.x - o.from.x);
+      });
       var turns = [0];
       for (var j = 1; j < n; j++) {
         var d = origAng[j] - origAng[j - 1];
@@ -6957,24 +7009,38 @@
         while (d <= -Math.PI) d += Math.PI * 2;
         turns.push(d);
       }
-      // Hinges open one by one: hinge j (j=1..n-1) owns phase
-      // [(j-1)/(n-1), j/(n-1)] of t, eased within its phase.
+      // Hinges open one by one with a small overlap for smoothness:
+      // hinge j owns phase starting at (j-1)/(n-1) of t, width
+      // 1.25/(n-1), smootherstep eased. Base side never moves.
       var openFrac = [1];
-      for (var k = 1; k < n; k++) {
-        var f = n > 1 ? clamp01(t * (n - 1) - (k - 1)) : 1;
-        openFrac.push(f * f * (3 - 2 * f));
+      for (var m = 1; m < n; m++) {
+        var f = n > 1 ? clamp01((t * (n - 0.75) - (m - 1)) / 1.25) : 1;
+        openFrac.push(smoother01(f));
       }
-      var segs = [], ang = baseAng, x = v[0].x, y = v[0].y;
-      for (var m = 0; m < n; m++) {
-        if (m > 0) ang += turns[m] * (1 - openFrac[m]);
-        var nx = x + lens[m] * Math.cos(ang), ny = y + lens[m] * Math.sin(ang);
-        segs.push({ x1: x, y1: y, x2: nx, y2: ny, colorIndex: m,
-          label: fmt(lens[m] / PX), lenCm: lens[m] / PX,
-          opened: m === 0 ? 1 : openFrac[m] });
+      var segs = [], ang = origAng[0], x = order[0].from.x, y = order[0].from.y;
+      for (var m2 = 0; m2 < n; m2++) {
+        if (m2 > 0) ang += turns[m2] * (1 - openFrac[m2]);
+        var len = lens[order[m2].sideIndex];
+        var nx = x + len * Math.cos(ang), ny = y + len * Math.sin(ang);
+        segs.push({ x1: x, y1: y, x2: nx, y2: ny,
+          colorIndex: order[m2].sideIndex,
+          label: fmt(len / PX), lenCm: len / PX,
+          opened: m2 === 0 ? 1 : openFrac[m2],
+          isBase: m2 === 0 });
         x = nx; y = ny;
       }
-      return { circle: false, segments: segs,
+      return { circle: false, segments: segs, baseAnchored: true,
+        baseSideIndex: baseIdx,
         totalCm: lens.reduce(function (a2, b2) { return a2 + b2; }, 0) / PX };
+    }
+    // v6.3 2D fill colours offered in the shape toolbar, plus
+    // 'transparent' = no colour. Saved boards keep whatever fill
+    // they already carry (any CSS colour renders as before).
+    var FILL_COLORS = ['transparent', '#dbeafe', '#bbf7d0', '#fde68a',
+      '#fecaca', '#ddd6fe', '#fbcfe8', '#ffffff'];
+    function normalizeFill(fill) {
+      if (!fill || fill === 'transparent' || fill === 'none') return 'transparent';
+      return fill;
     }
     return {
       PX: PX, KINDS: KINDS, LABELS: LABELS, DEFAULT_CM: DEFAULT_CM,
@@ -6989,7 +7055,9 @@
       pointAtPerimeter: pointAtPerimeter, unitGrid: unitGrid,
       parallelogramCut: parallelogramCut, trapeziumCopy: trapeziumCopy,
       rhombusTriangles: rhombusTriangles, rhombusRectTargets: rhombusRectTargets,
-      circleSectors: circleSectors, sectorTargets: sectorTargets
+      circleSectors: circleSectors, sectorTargets: sectorTargets,
+      FILL_COLORS: FILL_COLORS, normalizeFill: normalizeFill,
+      smoother01: smoother01
     };
   })();
   // @geo2d-end
@@ -7025,16 +7093,17 @@
       hemisphere: [['r', 'Radius r'], ['d', 'Diameter d']]
     };
     // Volume demo modes available per kind: [mode, label].
+    // v6.3: Scaling ×8 and Same-volume demos removed (Rahul).
     var MODES = {
-      cube: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
-      cuboid: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
-      rectPrism: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
-      squarePrism: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['scaling', 'Scaling ×8']],
-      triPrism: [['slices', 'Slice stacking'], ['scaling', 'Scaling ×8']],
-      cylinder: [['slices', 'Slice stacking'], ['water', 'Water filling'], ['scaling', 'Scaling ×8']],
-      cone: [['pour', 'Cone pours ×3'], ['scaling', 'Scaling ×8']],
-      sphere: [['sphereCyl', 'Sphere in cylinder'], ['scaling', 'Scaling ×8']],
-      hemisphere: [['hemiCyl', 'Hemisphere in cylinder'], ['scaling', 'Scaling ×8']]
+      cube: [['cubes', 'Unit cubes'], ['water', 'Water filling']],
+      cuboid: [['cubes', 'Unit cubes'], ['water', 'Water filling']],
+      rectPrism: [['cubes', 'Unit cubes'], ['water', 'Water filling']],
+      squarePrism: [['cubes', 'Unit cubes'], ['water', 'Water filling']],
+      triPrism: [['slices', 'Slice stacking']],
+      cylinder: [['slices', 'Slice stacking'], ['water', 'Water filling']],
+      cone: [['pour', 'Cone pours ×3']],
+      sphere: [['sphereCyl', 'Sphere in cylinder']],
+      hemisphere: [['hemiCyl', 'Hemisphere in cylinder']]
     };
     // v6.2: prediction checkpoints removed (Rahul: no guess work,
     // show everything straight through).
@@ -7141,13 +7210,118 @@
     function sphereCylinderRatio() { return 2 / 3; }
     // Hemisphere vs cylinder (r, h = r): exact 2/3.
     function hemisphereCylinderRatio() { return 2 / 3; }
-    // Same-volume demo cuboids: each exactly 24 unit cubes.
-    function sameVolumeCuboids() {
-      return [{ l: 4, b: 3, h: 2 }, { l: 6, b: 2, h: 2 }, { l: 8, b: 3, h: 1 }];
+    // ---- v6.3 realistic volume demos (adapted from the vetted
+    // other-AI lab, fixes applied). Pure helpers, board t is 0..1;
+    // the physical action completes by t=0.85, formula after that
+    // (no long static tail). ----
+    function ease01(x) {
+      x = Math.max(0, Math.min(1, x || 0));
+      return x * x * (3 - 2 * x);
     }
-    // Scaling: side 1, 2, 3 -> volumes 1, 8, 27 (doubling = ×8).
-    function scalingSteps() {
-      return [1, 2, 3].map(function (s) { return { side: s, volume: s * s * s }; });
+    function actionT(t) { // 0..1 action progress inside board t
+      return Math.max(0, Math.min(1, (t || 0) / 0.85));
+    }
+    // Litres to 3 decimal places: 24 cm³ = 0.024 L (vet fix).
+    function fmtL(cm3) { return (cm3 / 1000).toFixed(3) + ' L'; }
+    // Layer being filled for `placed` blocks (vet off-by-one fix:
+    // exactly one full layer placed still reads layer 1).
+    function layerForPlaced(placed, perLayer, layers) {
+      if (!placed || placed <= 0) return 1;
+      return Math.max(1, Math.min(layers,
+        Math.floor((placed - 1) / Math.max(1, perLayer)) + 1));
+    }
+    // Clamp a label pill centre inside its demo box (360px fix).
+    function clampPillCentre(x, halfW, boxX, boxW) {
+      var lo = boxX + halfW + 4, hi = boxX + boxW - halfW - 4;
+      if (hi < lo) return boxX + boxW / 2;
+      return Math.max(lo, Math.min(hi, x));
+    }
+    function boxDimsCm(obj) {
+      var d = dimsCm(obj);
+      if (obj.kind === 'cube') return { l: d.a, b: d.a, h: d.a };
+      if (obj.kind === 'squarePrism') return { l: d.h, b: d.a, h: d.a };
+      return { l: d.l, b: d.b, h: d.h };
+    }
+    // Wooden-block plan: 1 cm³ blocks with partial cut blocks on
+    // fractional edges. Board dims run to 60 cm, so the block unit
+    // grows (1, 2, 5, 10… cm) to keep the drawn block count
+    // clamped (each axis ≤ 10, total ≤ 400) while placed volume
+    // stays exact — each block is unit³ cm³, cuts are exact.
+    function blockPlan(obj) {
+      var d = boxDimsCm(obj);
+      var units = [1, 2, 5, 10, 20];
+      var unit = units[units.length - 1], nx, ny, nz;
+      for (var i = 0; i < units.length; i++) {
+        unit = units[i];
+        nx = Math.ceil(d.l / unit); ny = Math.ceil(d.b / unit);
+        nz = Math.ceil(d.h / unit);
+        if (nx <= 10 && ny <= 10 && nz <= 10 && nx * ny * nz <= 400) break;
+      }
+      return { l: d.l, b: d.b, h: d.h, unit: unit, nx: nx, ny: ny, nz: nz,
+        perLayer: nx * ny, total: nx * ny * nz,
+        exact: unit === 1 };
+    }
+    // Exact cm³ of the first `placed` blocks in layer order.
+    function blocksPlacedVolume(plan, placed) {
+      var vol = 0, count = 0;
+      for (var k = 0; k < plan.nz && count < placed; k++) {
+        for (var j = 0; j < plan.ny && count < placed; j++) {
+          for (var i = 0; i < plan.nx && count < placed; i++) {
+            vol += Math.min(plan.unit, plan.l - i * plan.unit) *
+                   Math.min(plan.unit, plan.b - j * plan.unit) *
+                   Math.min(plan.unit, plan.h - k * plan.unit);
+            count++;
+          }
+        }
+      }
+      return vol;
+    }
+    // Slice plan along a length: 1 cm slices, partial final slice,
+    // unit grows so at most 12 slices are drawn.
+    function slicePlan(lengthCm) {
+      var units = [1, 2, 5, 10, 20];
+      var unit = units[units.length - 1], count;
+      for (var i = 0; i < units.length; i++) {
+        unit = units[i];
+        count = Math.ceil(lengthCm / unit);
+        if (count <= 12) break;
+      }
+      return { unit: unit, count: count, lengthCm: lengthCm };
+    }
+    // Cone pour state at board t: 3 pours inside the action phase,
+    // cylinder fill is exact thirds at each pour end, cone fill
+    // height follows the cube-root law.
+    function pourState(t) {
+      var at = actionT(t);
+      var poursFloat = at * 3;
+      var idx = Math.min(2, Math.floor(poursFloat + 1e-9));
+      var local = at >= 1 ? 1 : poursFloat - idx;
+      var cylFill, coneFill, pouring = false, tilt = 0, move = 0;
+      if (at >= 1) { cylFill = 1; coneFill = 0; }
+      else if (local < 0.2) { // cone fills under tap
+        coneFill = ease01(local / 0.2); cylFill = idx / 3;
+      } else if (local < 0.4) { // lift + tilt over cylinder
+        move = ease01((local - 0.2) / 0.2);
+        tilt = move; coneFill = 1; cylFill = idx / 3;
+      } else if (local < 0.85) { // pour
+        var p = ease01((local - 0.4) / 0.45);
+        coneFill = 1 - p; cylFill = idx / 3 + p / 3;
+        move = 1; tilt = 1; pouring = p > 0.02 && p < 0.98;
+      } else { // return
+        move = 1 - ease01((local - 0.85) / 0.15);
+        tilt = move; coneFill = 0; cylFill = (idx + 1) / 3;
+      }
+      return { pourIndex: idx, local: local, cylFill: cylFill,
+        coneFill: coneFill, coneHeightFrac: Math.cbrt(Math.max(0, coneFill)),
+        pouring: pouring, tilt: tilt, move: move };
+    }
+    // Sphere/hemisphere displaced fill: exactly 2/3 at action end.
+    function sphereFill(t) { return (2 / 3) * ease01(actionT(t) / 0.8); }
+    // Water filling: same volume, wider base -> lower level.
+    // Returns level fractions of vessel height for original/wider.
+    function waterLevels(wideFactor) {
+      var f = wideFactor || 1.6;
+      return { original: 0.8, wider: 0.8 / f, wideFactor: f };
     }
     // Engine proportions (geometry units) from exact cm dims, plus
     // the cm extent so the caller can auto-fit the drawing scale.
@@ -7181,7 +7355,11 @@
       unitCubeCounts: unitCubeCounts, pourFraction: pourFraction,
       sphereCylinderRatio: sphereCylinderRatio,
       hemisphereCylinderRatio: hemisphereCylinderRatio,
-      sameVolumeCuboids: sameVolumeCuboids, scalingSteps: scalingSteps,
+      ease01: ease01, actionT: actionT, fmtL: fmtL,
+      layerForPlaced: layerForPlaced, clampPillCentre: clampPillCentre,
+      boxDimsCm: boxDimsCm, blockPlan: blockPlan,
+      blocksPlacedVolume: blocksPlacedVolume, slicePlan: slicePlan,
+      pourState: pourState, sphereFill: sphereFill, waterLevels: waterLevels,
       engineDims: engineDims, OLD_EXTENT: OLD_EXTENT
     };
   })();
@@ -9515,7 +9693,7 @@ const GeoSolids3D = (function () {
   const volAnimSyncAt = new Map();
 
   function volDuration(mode) {
-    return (mode === 'pour' || mode === 'cubes' || mode === 'same') ? 9000 : 7500;
+    return (mode === 'pour' || mode === 'cubes') ? 9000 : 7500;
   }
 
   function tickVolumeAnimations() {
@@ -9528,9 +9706,10 @@ const GeoSolids3D = (function () {
       const last = volAnimClock.get(obj.id) || now;
       volAnimClock.set(obj.id, now);
       const dt = Math.min(100, now - last);
-      let t = Math.max(0, Math.min(1, (a.t || 0) + dt * (a.speed || 1) / volDuration(a.mode)));
+      const dir = a.dir === -1 ? -1 : 1; // v6.3 Reroll
+      let t = Math.max(0, Math.min(1, (a.t || 0) + dir * dt * (a.speed || 1) / volDuration(a.mode)));
       a.t = t;
-      if (t >= 1) {
+      if ((dir > 0 && t >= 1) || (dir < 0 && t <= 0)) {
         a.playing = false;
         if (isTeacher()) {
           window.BoardSync.send('shape3d_update', obj);
@@ -9555,6 +9734,28 @@ const GeoSolids3D = (function () {
     requestRender();
   }
 
+  // v6.3 volume labels: pill with background, centre clamped inside
+  // the demo box so nothing clips on a 360px phone (vet fix).
+  function volPill(text, x, y, box, size, accent) {
+    ctx.save();
+    ctx.font = '700 ' + (size || 14) + 'px Inter, sans-serif';
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 18, bh = (size || 14) + 12;
+    const cxp = box ? VOL.clampPillCentre(x, bw / 2, box.x, box.w) : x;
+    ctx.beginPath();
+    ctx.roundRect(cxp - bw / 2, y - bh / 2, bw, bh, 8);
+    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.90)' : 'rgba(255,255,255,0.94)';
+    ctx.fill();
+    ctx.strokeStyle = accent || (currentTheme === 'dark' ? 'rgba(148,163,184,0.5)' : '#cbd5e1');
+    ctx.lineWidth = accent ? 1.8 : 1.2;
+    ctx.stroke();
+    ctx.fillStyle = accent || (currentTheme === 'dark' ? '#f1f5f9' : '#0f172a');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cxp, y + 0.5);
+    ctx.restore();
+    return cxp;
+  }
   function volLabel(text, x, y, size, color) {
     ctx.save();
     ctx.font = '700 ' + (size || 15) + 'px Inter, sans-serif';
@@ -9567,28 +9768,28 @@ const GeoSolids3D = (function () {
     ctx.fillText(text, x, y);
     ctx.restore();
   }
-
-  // Isometric unit cube at grid (i,j,k), cell = px per cube edge.
-  // Origin = front-bottom-left corner area; depth goes up-right.
-  function volIsoCube(ox, oy, cell, i, j, k, fill) {
-    const dx = cell * 0.45, dy = -cell * 0.26;
-    const x = ox + i * cell + j * dx;
-    const y = oy - k * cell + j * dy;
-    const top = [[x, y - cell], [x + cell, y - cell], [x + cell + dx, y - cell + dy], [x + dx, y - cell + dy]];
-    const front = [[x, y], [x + cell, y], [x + cell, y - cell], [x, y - cell]];
-    const side = [[x + cell, y], [x + cell + dx, y + dy], [x + cell + dx, y - cell + dy], [x + cell, y - cell]];
-    const faces = [[front, fill], [side, shadeVol(fill, -28)], [top, shadeVol(fill, 34)]];
-    for (const [pts, col] of faces) {
+  // Ruler edge with cm ticks + label pill (lab idea, canvas labels).
+  function volRuler(x1, y1, x2, y2, ticksCm, label, box, accent) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const col = accent || (currentTheme === 'dark' ? '#cbd5e1' : '#475569');
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = accent ? 2.2 : 1.4;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    const steps = Math.max(1, Math.floor(ticksCm));
+    for (let i = 0; i <= steps; i++) {
+      const f = Math.min(1, i / ticksCm);
+      const tx = x1 + dx * f, ty = y1 + dy * f;
+      const tl = (i === 0 || i === steps) ? 6 : 3.5;
       ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let n = 1; n < 4; n++) ctx.lineTo(pts[n][0], pts[n][1]);
-      ctx.closePath();
-      ctx.fillStyle = col;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(15,23,42,0.55)';
-      ctx.lineWidth = 1.2;
+      ctx.moveTo(tx - nx * tl / 2, ty - ny * tl / 2);
+      ctx.lineTo(tx + nx * tl / 2, ty + ny * tl / 2);
       ctx.stroke();
     }
+    ctx.restore();
+    volPill(label, (x1 + x2) / 2 + nx * 18, (y1 + y2) / 2 + ny * 18, box, 12, accent);
   }
   function shadeVol(hex, amt) {
     const n = parseInt(hex.slice(1), 16);
@@ -9596,90 +9797,257 @@ const GeoSolids3D = (function () {
     const r = cl((n >> 16) + amt), g = cl(((n >> 8) & 255) + amt), b = cl((n & 255) + amt);
     return 'rgb(' + r + ',' + g + ',' + b + ')';
   }
-  // Draw a filled cuboid of unit cubes, `shown` cubes in layer order.
-  function volCubeBlock(ox, oy, cell, L, B, H, shown, colors) {
-    let count = 0;
-    for (let k = 0; k < H; k++) {
-      for (let j = B - 1; j >= 0; j--) {
-        for (let i = 0; i < L; i++) {
-          if (count >= shown) return;
-          volIsoCube(ox, oy, cell, i, j, k, colors[k % colors.length]);
-          count++;
+  // Bevelled wooden block (partial cuts allowed: dx,dy,dz are
+  // fractions of the cell). Iso: x right, y depth up-right, z up.
+  function volWoodBlock(ox, oy, cell, i, j, k, dx, dy, dz, lift, glow, partial) {
+    const ddx = cell * 0.45, ddy = -cell * 0.26;
+    const P = (a, b, c) => [ox + (i + a * dx) * cell + (j + b * dy) * ddx,
+      oy - (k + c * dz + lift) * cell + (j + b * dy) * ddy];
+    const topC = glow ? '#fde68a' : (partial ? '#fed7aa' : '#f6c989');
+    const frontC = glow ? '#f59e0b' : (partial ? '#fdba74' : '#d99b52');
+    const sideC = glow ? '#d97706' : (partial ? '#fb923c' : '#b87933');
+    const faces = [
+      [[P(0, 0, 0), P(1, 0, 0), P(1, 0, 1), P(0, 0, 1)], frontC],
+      [[P(1, 0, 0), P(1, 1, 0), P(1, 1, 1), P(1, 0, 1)], sideC],
+      [[P(0, 0, 1), P(1, 0, 1), P(1, 1, 1), P(0, 1, 1)], topC]
+    ];
+    for (const [pts, col] of faces) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let n = 1; n < 4; n++) ctx.lineTo(pts[n][0], pts[n][1]);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(69,26,3,0.55)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    if (cell > 16) { // bevel highlight on top face
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1;
+      const a = P(0.1, 0.1, 1), b = P(0.9, 0.1, 1);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      ctx.restore();
+    }
+  }
+  // Graduated glass cylinder with meniscus, bubbles, ripples.
+  // fillFrac is exact; graduations [{frac,label}] labels clamped.
+  function volGlassCylinder(cx, baseY, rPx, hPx, fillFrac, opts) {
+    opts = opts || {};
+    const ry = Math.max(6, rPx * 0.32);
+    const topY = baseY - hPx;
+    const fill = Math.max(0, Math.min(1, fillFrac || 0));
+    const surfY = baseY - hPx * fill;
+    const dark = currentTheme === 'dark';
+    ctx.save();
+    // floor shadow
+    ctx.beginPath();
+    ctx.ellipse(cx, baseY + 4, rPx * 1.05, ry * 0.7, 0, 0, Math.PI * 2);
+    ctx.fillStyle = dark ? 'rgba(2,6,23,0.42)' : 'rgba(15,23,42,0.16)';
+    ctx.fill();
+    // back glass
+    ctx.fillStyle = dark ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
+    ctx.fillRect(cx - rPx, topY, rPx * 2, hPx);
+    if (fill > 0.002) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx - rPx + 1, surfY);
+      ctx.lineTo(cx - rPx + 1, baseY);
+      ctx.ellipse(cx, baseY, rPx - 1, ry * 0.85, 0, Math.PI, 0, true);
+      ctx.lineTo(cx + rPx - 1, surfY);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(cx - rPx, surfY, cx + rPx, baseY);
+      if (opts.hue === 'violet') {
+        grad.addColorStop(0, 'rgba(167,139,250,0.82)');
+        grad.addColorStop(1, 'rgba(91,33,182,0.92)');
+      } else {
+        grad.addColorStop(0, 'rgba(56,189,248,0.82)');
+        grad.addColorStop(0.5, 'rgba(14,165,233,0.88)');
+        grad.addColorStop(1, 'rgba(3,105,161,0.92)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.clip();
+      // capped rising bubbles
+      const waterH = baseY - surfY;
+      if (waterH > 14 && opts.active) {
+        for (let i = 0; i < 6; i++) {
+          const cyc = ((opts.time || 0) * (0.25 + (i % 3) * 0.07) + i * 0.17) % 1;
+          const by = baseY - cyc * (waterH - 4);
+          const bx = cx - rPx + rPx * 2 * (0.18 + ((i * 37) % 64) / 100);
+          ctx.beginPath();
+          ctx.arc(bx, by, 1.4 + (i % 2) * 0.8, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      // meniscus surface + ripples
+      ctx.beginPath();
+      ctx.ellipse(cx, surfY, rPx - 1, ry * 0.82, 0, 0, Math.PI * 2);
+      ctx.fillStyle = opts.hue === 'violet' ? 'rgba(221,214,254,0.85)' : 'rgba(147,235,255,0.85)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      if (opts.active) {
+        for (let k = 0; k < 2; k++) {
+          const rp = (((opts.time || 0) * 2 + k * 0.5) % 1);
+          ctx.save();
+          ctx.globalAlpha = (1 - rp) * 0.85;
+          ctx.beginPath();
+          ctx.ellipse(cx, surfY, 3 + rp * rPx * 0.7,
+            Math.max(1, (3 + rp * rPx * 0.7) * 0.26), 0, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
         }
       }
     }
-  }
-  function volCylinder(cx, baseY, rPx, hPx, fillFrac, label) {
-    const ry = rPx * 0.32;
-    ctx.save();
-    // body
+    // graduations (labels clamped inside demo box)
+    if (opts.graduations) {
+      ctx.font = '700 11px Inter, sans-serif';
+      ctx.textBaseline = 'middle';
+      for (const g of opts.graduations) {
+        const gy = baseY - hPx * g.frac;
+        ctx.strokeStyle = dark ? 'rgba(203,235,255,0.75)' : 'rgba(15,23,42,0.6)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(cx + rPx - 12, gy); ctx.lineTo(cx + rPx - 1, gy);
+        ctx.stroke();
+        if (g.label) {
+          const tw = ctx.measureText(g.label).width;
+          let lx = cx + rPx + 6;
+          if (opts.box) lx = Math.min(lx, opts.box.x + opts.box.w - tw - 8);
+          ctx.textAlign = 'left';
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = dark ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)';
+          ctx.strokeText(g.label, lx, gy);
+          ctx.fillStyle = dark ? '#f1f5f9' : '#0f172a';
+          ctx.fillText(g.label, lx, gy);
+        }
+      }
+    }
+    // front glass outlines + refraction sheen
+    ctx.strokeStyle = opts.accent || (dark ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)');
+    ctx.lineWidth = opts.accent ? 2.2 : 1.7;
     ctx.beginPath();
-    ctx.moveTo(cx - rPx, baseY - hPx);
-    ctx.lineTo(cx - rPx, baseY);
-    ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
-    ctx.lineTo(cx + rPx, baseY - hPx);
-    ctx.ellipse(cx, baseY - hPx, rPx, ry, 0, 0, Math.PI, false);
-    ctx.closePath();
-    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(148,163,184,0.18)' : 'rgba(148,163,184,0.22)';
-    ctx.fill();
-    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
-    ctx.lineWidth = 2.2;
+    ctx.moveTo(cx - rPx, topY); ctx.lineTo(cx - rPx, baseY);
+    ctx.moveTo(cx + rPx, topY); ctx.lineTo(cx + rPx, baseY);
     ctx.stroke();
-    if (fillFrac > 0) {
-      const fh = hPx * Math.min(1, fillFrac);
+    ctx.beginPath();
+    ctx.ellipse(cx, baseY, rPx, ry * 0.85, 0, 0, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx, topY, rPx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.65)';
+    ctx.fillRect(cx - rPx + 5, topY + ry * 0.6, Math.max(3, rPx * 0.12), hPx - ry * 1.1);
+    ctx.restore();
+    if (opts.label) volPill(opts.label, cx, baseY + 24, opts.box, 13);
+    return { surfY: surfY, topY: topY };
+  }
+  // Steel tap with narrowing stream (continuity) into a surface.
+  function volTap(spoutX, topY, scale, openAmt, flowAmt, surfaceY, time) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const steel = ctx.createLinearGradient(spoutX - 30 * scale, topY - 4, spoutX - 30 * scale, topY + 10);
+    steel.addColorStop(0, '#cbd5e1');
+    steel.addColorStop(0.5, '#64748b');
+    steel.addColorStop(1, '#94a3b8');
+    ctx.strokeStyle = steel;
+    ctx.lineWidth = 8.5 * scale;
+    ctx.beginPath();
+    ctx.moveTo(spoutX - 30 * scale, topY);
+    ctx.lineTo(spoutX, topY);
+    ctx.lineTo(spoutX, topY + 17 * scale);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+    ctx.lineWidth = 1.8 * scale;
+    ctx.beginPath();
+    ctx.moveTo(spoutX - 27 * scale, topY - 2 * scale);
+    ctx.lineTo(spoutX - 2 * scale, topY - 2 * scale);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(spoutX - 16 * scale, topY - 6 * scale);
+    ctx.rotate(-openAmt * 0.65);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 3.2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(-9 * scale, 0); ctx.lineTo(9 * scale, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath(); ctx.arc(0, 0, 3 * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    if (flowAmt > 0.02 && surfaceY > topY + 18 * scale) {
+      const startY = topY + 17 * scale;
+      const wTop = 3.4 * scale * flowAmt, wBot = 1.5 * scale * flowAmt;
+      const sway = Math.sin((time || 0) * 7) * 1.4 * scale;
+      ctx.globalAlpha = Math.max(0, Math.min(1, flowAmt));
+      const sg = ctx.createLinearGradient(spoutX, startY, spoutX, surfaceY);
+      sg.addColorStop(0, 'rgba(186,230,253,0.92)');
+      sg.addColorStop(1, 'rgba(56,189,248,0.85)');
+      ctx.fillStyle = sg;
       ctx.beginPath();
-      ctx.moveTo(cx - rPx, baseY - fh);
-      ctx.lineTo(cx - rPx, baseY);
-      ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
-      ctx.lineTo(cx + rPx, baseY - fh);
-      ctx.ellipse(cx, baseY - fh, rPx, ry, 0, 0, Math.PI, false);
+      ctx.moveTo(spoutX - wTop, startY);
+      ctx.quadraticCurveTo(spoutX - wTop * 0.7 + sway,
+        startY + (surfaceY - startY) * 0.5, spoutX - wBot, surfaceY);
+      ctx.lineTo(spoutX + wBot, surfaceY);
+      ctx.quadraticCurveTo(spoutX + wTop * 0.7 + sway,
+        startY + (surfaceY - startY) * 0.5, spoutX + wTop, startY);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(37,99,235,0.55)';
       ctx.fill();
-      ctx.strokeStyle = '#2563eb';
+    }
+    ctx.restore();
+  }
+  // Glass cone (apex down, open rim up) that can tilt to pour.
+  // Fill height follows cube-root of volume fraction.
+  function volGlassCone(cx, topY, w, h, fillFrac, tiltRad) {
+    ctx.save();
+    ctx.translate(cx, topY);
+    ctx.rotate(tiltRad || 0);
+    const rx = w / 2, ry = Math.max(5, w * 0.14);
+    const dark = currentTheme === 'dark';
+    if (fillFrac > 0.005) {
+      const hRatio = Math.cbrt(Math.max(0, Math.min(1, fillFrac)));
+      const surfY = h * (1 - hRatio);
+      const surfRx = rx * hRatio, surfRy = ry * hRatio;
+      ctx.beginPath();
+      ctx.moveTo(-surfRx, surfY);
+      ctx.lineTo(0, h);
+      ctx.lineTo(surfRx, surfY);
+      ctx.closePath();
+      const g = ctx.createLinearGradient(-surfRx, surfY, surfRx, h);
+      g.addColorStop(0, 'rgba(56,189,248,0.85)');
+      g.addColorStop(1, 'rgba(3,105,161,0.92)');
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, surfY, surfRx, surfRy, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(147,235,255,0.88)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 1;
       ctx.stroke();
     }
+    ctx.fillStyle = dark ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
     ctx.beginPath();
-    ctx.ellipse(cx, baseY - hPx, rPx, ry, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
-    ctx.stroke();
-    ctx.restore();
-    if (label) volLabel(label, cx, baseY + 22, 14);
-  }
-  function volCone(cx, baseY, rPx, hPx, fillFrac, label) {
-    const ry = rPx * 0.32;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(cx, baseY - hPx);
-    ctx.lineTo(cx - rPx, baseY);
-    ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
+    ctx.moveTo(-rx, 0); ctx.lineTo(0, h); ctx.lineTo(rx, 0);
     ctx.closePath();
-    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(148,163,184,0.18)' : 'rgba(148,163,184,0.22)';
     ctx.fill();
-    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-    if (fillFrac > 0) {
-      // water in a cone (apex up here is the solid; fill from base):
-      // level height fraction f -> filled cone-from-base frustum approx
-      const fh = hPx * Math.min(1, fillFrac);
-      const fr = rPx * (1 - fh / hPx * 0.85);
-      ctx.beginPath();
-      ctx.moveTo(cx - rPx, baseY);
-      ctx.lineTo(cx - fr, baseY - fh);
-      ctx.lineTo(cx + fr, baseY - fh);
-      ctx.lineTo(cx + rPx, baseY);
-      ctx.ellipse(cx, baseY, rPx, ry, 0, 0, Math.PI, false);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(37,99,235,0.55)';
-      ctx.fill();
-    }
+    ctx.strokeStyle = dark ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)';
+    ctx.lineWidth = 1.7;
     ctx.beginPath();
-    ctx.ellipse(cx, baseY, rPx, ry, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+    ctx.moveTo(-rx, 0); ctx.lineTo(0, h); ctx.lineTo(rx, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-    if (label) volLabel(label, cx, baseY + 22, 14);
   }
 
   // v6.2: volume demo box geometry — shared by drawing, click-to-
@@ -9719,14 +10087,23 @@ const GeoSolids3D = (function () {
   }
 
   // Main volume scene, drawn in board coords centred on the object.
+  // v6.3 realistic demonstrations adapted from the vetted other-AI
+  // lab: wooden blocks with partial cuts, slice stacking, steel-tap
+  // water filling, cone pours in exact thirds, sphere/hemisphere
+  // displaced volume exactly 2/3 with comparison bar. Board t 0..1
+  // synced; action completes by t=0.85, formula revealed last with
+  // term highlighting; no prediction pauses; per-object dims only.
   function drawVolumeScene(obj) {
     const a = obj.volAnim;
     if (!a || !a.mode) return;
+    if (!(VOL.MODES[obj.kind] || []).some((m) => m[0] === a.mode)) return;
     const t = Math.max(0, Math.min(1, a.t || 0));
+    const at = VOL.actionT(t);
     const d = VOL.dimsCm(obj);
     const vb = volumeSceneBounds(obj);
     const W = vb.w, H = vb.h;
-    const cx = obj.x, top = vb.y, baseY = obj.y + H / 2 - 78;
+    const cx = obj.x, top = vb.y, baseY = obj.y + H / 2 - 86;
+    const time = performance.now() / 1000;
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(cx - W / 2, top, W, H, 16);
@@ -9735,9 +10112,411 @@ const GeoSolids3D = (function () {
     ctx.strokeStyle = '#7c3aed';
     ctx.lineWidth = 2.5;
     ctx.stroke();
+    ctx.clip();
     const modeLabel = ((VOL.MODES[obj.kind] || []).find((m) => m[0] === a.mode) || [a.mode, a.mode])[1];
-    volLabel('Volume — ' + modeLabel, cx, top + 24, 17, '#7c3aed');
-    // v6.2: ✕ close button (top-right of the demo box)
+    volPill('Volume — ' + modeLabel, cx, top + 24, vb, 16, '#7c3aed');
+    let caption = '';
+    const hiBase = t > 0.85 && t <= 0.93;
+    const hiH = t > 0.93;
+
+    if (a.mode === 'cubes') {
+      const plan = VOL.blockPlan(obj);
+      const cell = Math.min(46, (W * 0.60) / (plan.nx + plan.ny * 0.45),
+        (H * 0.52) / (plan.nz + plan.ny * 0.26));
+      const ox = cx - (plan.nx + plan.ny * 0.45) * cell / 2;
+      const oy = baseY;
+      const ddx = cell * 0.45, ddy = -cell * 0.26;
+      const isoP = (i, j, k) => [ox + i * cell + j * ddx, oy - k * cell + j * ddy];
+      // acrylic container back walls + floor shadow
+      ctx.save();
+      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.06)' : 'rgba(14,116,144,0.06)';
+      ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.55)' : 'rgba(15,23,42,0.4)';
+      ctx.lineWidth = 1.4;
+      const wall = (pts) => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let n = 1; n < pts.length; n++) ctx.lineTo(pts[n][0], pts[n][1]);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      };
+      wall([isoP(0, plan.ny, 0), isoP(plan.nx, plan.ny, 0),
+        isoP(plan.nx, plan.ny, plan.nz), isoP(0, plan.ny, plan.nz)]);
+      wall([isoP(0, 0, 0), isoP(0, plan.ny, 0),
+        isoP(0, plan.ny, plan.nz), isoP(0, 0, plan.nz)]);
+      ctx.restore();
+      // blocks fly in layer order; ALL blocks (settled + flying)
+      // depth-sorted together so flying never paints over front
+      // blocks wrongly (vet fix).
+      const batch = Math.max(1, Math.ceil(plan.total / 45));
+      const batches = Math.ceil(plan.total / batch);
+      const items = [];
+      let placed = 0;
+      for (let idx = 0; idx < plan.total; idx++) {
+        const bIdx = Math.floor(idx / batch);
+        const prog = batches <= 1 ? at :
+          (at - bIdx / batches) * batches / 0.22;
+        if (prog <= 0) continue;
+        const k = Math.floor(idx / plan.perLayer);
+        const rem = idx % plan.perLayer;
+        const j = Math.floor(rem / plan.nx);
+        const i = rem % plan.nx;
+        const dx = Math.min(1, (plan.l - i * plan.unit) / plan.unit);
+        const dy = Math.min(1, (plan.b - j * plan.unit) / plan.unit);
+        const dz = Math.min(1, (plan.h - k * plan.unit) / plan.unit);
+        const settled = prog >= 1;
+        if (settled) placed++;
+        items.push({ i: i, j: j, k: k, dx: dx, dy: dy, dz: dz,
+          prog: Math.min(1, prog), settled: settled,
+          partial: dx < 0.999 || dy < 0.999 || dz < 0.999 });
+      }
+      items.sort((p, q) => (p.i + p.j + p.k) - (q.i + q.j + q.k) || p.k - q.k);
+      const endGlow = at >= 1;
+      for (const q of items) {
+        const e = VOL.ease01(q.prog);
+        const lift = q.settled ? 0 : (1 - e) * 1.3;
+        volWoodBlock(ox, oy, cell, q.i, q.j, q.k, q.dx, q.dy, q.dz,
+          lift, endGlow, q.partial);
+      }
+      // front acrylic edges
+      ctx.save();
+      ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)';
+      ctx.lineWidth = 1.6;
+      const edge = (p, q) => {
+        ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+      };
+      edge(isoP(plan.nx, 0, 0), isoP(0, 0, 0));
+      edge(isoP(plan.nx, 0, 0), isoP(plan.nx, plan.ny, 0));
+      edge(isoP(plan.nx, 0, 0), isoP(plan.nx, 0, plan.nz));
+      edge(isoP(plan.nx, 0, plan.nz), isoP(0, 0, plan.nz));
+      edge(isoP(plan.nx, 0, plan.nz), isoP(plan.nx, plan.ny, plan.nz));
+      ctx.restore();
+      const volPlaced = VOL.blocksPlacedVolume(plan, placed);
+      const layer = VOL.layerForPlaced(placed, plan.perLayer, plan.nz);
+      volRuler(isoP(0, 0, 0)[0], isoP(0, 0, 0)[1] + 14,
+        isoP(plan.nx, 0, 0)[0], isoP(plan.nx, 0, 0)[1] + 14,
+        plan.l, VOL.fmt(plan.l) + ' cm', vb, hiBase ? '#0284c7' : null);
+      caption = placed + ' / ' + plan.total + ' blocks · layer ' + layer +
+        ' of ' + plan.nz + ' · filled ' + VOL.fmt(volPlaced) + ' cm³ (' +
+        VOL.fmtL(volPlaced) + ')' +
+        (plan.unit > 1 ? ' · each block ' + plan.unit + ' cm' : ' · 1 cm³ each');
+    } else if (a.mode === 'slices' && obj.kind === 'triPrism') {
+      // Equilateral triangle slices along length (board geometry;
+      // lab isosceles SA deliberately NOT imported).
+      const triArea = Math.sqrt(3) / 4 * d.a * d.a;
+      const triH = d.a * Math.sqrt(3) / 2;
+      const plan = VOL.slicePlan(d.l);
+      const cellW = Math.min(40, W * 0.52 / plan.count);
+      const triPx = Math.min(165, H * 0.44, W * 0.30);
+      const x0 = cx - plan.count * cellW / 2 - triPx * 0.36;
+      let done = 0, volFilled = 0;
+      for (let i = 0; i < plan.count; i++) {
+        const prog = (at - i / plan.count) * plan.count / 0.3;
+        if (prog <= 0) continue;
+        const thick = Math.min(1, (d.l - i * plan.unit) / plan.unit);
+        const e = VOL.ease01(Math.min(1, prog));
+        const slide = (1 - e) * cellW * 1.6;
+        const x = x0 + i * cellW + slide;
+        const wSlice = cellW * thick;
+        const partial = thick < 0.999;
+        // slope face + front triangle
+        ctx.beginPath();
+        ctx.moveTo(x + triPx * 0.72, baseY);
+        ctx.lineTo(x + wSlice + triPx * 0.72, baseY);
+        ctx.lineTo(x + wSlice + triPx * 0.36, baseY - triPx);
+        ctx.lineTo(x + triPx * 0.36, baseY - triPx);
+        ctx.closePath();
+        ctx.fillStyle = partial ? 'rgba(52,211,153,0.75)' : 'rgba(16,185,129,0.75)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(6,78,59,0.6)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x + wSlice, baseY);
+        ctx.lineTo(x + wSlice + triPx * 0.72, baseY);
+        ctx.lineTo(x + wSlice + triPx * 0.36, baseY - triPx);
+        ctx.closePath();
+        ctx.fillStyle = partial ? '#a7f3d0' : '#6ee7b7';
+        ctx.fill();
+        ctx.stroke();
+        if (prog >= 1) { done++; volFilled += triArea * plan.unit * thick; }
+        else volFilled += triArea * plan.unit * thick * e;
+      }
+      volRuler(x0, baseY + 16, x0 + plan.count * cellW, baseY + 16,
+        d.l, 'l = ' + VOL.fmt(d.l) + ' cm', vb, hiH ? '#d97706' : null);
+      volPill('a = ' + VOL.fmt(d.a) + ' cm · triangle height ' + VOL.fmt(triH) + ' cm',
+        cx, baseY - triPx - 26, vb, 13, hiBase ? '#0284c7' : null);
+      caption = done + ' / ' + plan.count + ' slices · triangle area √3/4 × ' +
+        VOL.fmt(d.a) + '² = ' + VOL.fmt(triArea) + ' cm² · filled ' +
+        VOL.fmt(volFilled) + ' cm³ (' + VOL.fmtL(volFilled) + ')';
+    } else if (a.mode === 'slices') {
+      // Cylinder: circular discs stack, clipped inside the glass.
+      const rPx = Math.min(92, W * 0.19), hPx = Math.min(205, H * 0.56);
+      const plan = VOL.slicePlan(d.h);
+      const sliceH = hPx / plan.count;
+      const baseArea = Math.PI * d.r * d.r;
+      const grads = [0.25, 0.5, 0.75, 1].map((f) => ({
+        frac: f, label: VOL.fmt(d.h * f) + ' cm'
+      }));
+      let done = 0, volFilled = 0;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cx - rPx, baseY - hPx, rPx * 2, hPx + rPx * 0.32);
+      ctx.clip(); // discs never paint above the rim (vet fix)
+      for (let i = 0; i < plan.count; i++) {
+        const prog = (at - i / plan.count) * plan.count / 0.3;
+        if (prog <= 0) continue;
+        const thick = Math.min(1, (d.h - i * plan.unit) / plan.unit);
+        const e = VOL.ease01(Math.min(1, prog));
+        const drop = (1 - e) * 42;
+        const syBot = baseY - i * sliceH - drop;
+        const syTop = syBot - sliceH * thick;
+        ctx.fillStyle = i % 2 ? '#0ea5e9' : '#38bdf8';
+        ctx.beginPath();
+        ctx.ellipse(cx, syBot, rPx - 2, rPx * 0.27, 0, 0, Math.PI);
+        ctx.lineTo(cx - rPx + 2, syTop);
+        ctx.ellipse(cx, syTop, rPx - 2, rPx * 0.27, 0, Math.PI, 0, true);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(15,23,42,0.5)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#bae6fd';
+        ctx.beginPath();
+        ctx.ellipse(cx, syTop, rPx - 2, rPx * 0.27, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (prog >= 1) { done++; volFilled += baseArea * plan.unit * thick; }
+        else volFilled += baseArea * plan.unit * thick * e;
+      }
+      ctx.restore();
+      volGlassCylinder(cx, baseY, rPx, hPx, 0,
+        { graduations: grads, box: vb, time: time });
+      volRuler(cx - rPx - 16, baseY, cx - rPx - 16, baseY - hPx,
+        d.h, 'h = ' + VOL.fmt(d.h) + ' cm', vb, hiH ? '#d97706' : null);
+      volPill('r = ' + VOL.fmt(d.r) + ' cm', cx, baseY - hPx - 24, vb, 13,
+        hiBase ? '#0284c7' : null);
+      caption = done + ' / ' + plan.count + ' discs · base πr² = ' +
+        VOL.fmt(baseArea) + ' cm² · filled ' + VOL.fmt(volFilled) +
+        ' cm³ (' + VOL.fmtL(volFilled) + ')';
+    } else if (a.mode === 'pour') {
+      const st = VOL.pourState(t);
+      const rPx = Math.min(80, W * 0.17), hPx = Math.min(195, H * 0.52);
+      const cylCx = cx + W * 0.22;
+      const coneRestCx = cx - W * 0.26;
+      const coneRestTop = baseY - hPx;
+      const coneX = coneRestCx + (cylCx - rPx * 0.85 - coneRestCx) * st.move;
+      const coneY = coneRestTop - hPx * 0.62 * st.move;
+      const tilt = st.tilt * 1.25;
+      const V = VOL.volumeCm3(obj);
+      const grads = [
+        { frac: 1 / 3, label: '⅓ = ' + VOL.fmt(V) + ' cm³' },
+        { frac: 2 / 3, label: '⅔ = ' + VOL.fmt(2 * V) + ' cm³' },
+        { frac: 1, label: 'full = ' + VOL.fmt(3 * V) + ' cm³' }
+      ];
+      const info = volGlassCylinder(cylCx, baseY, rPx, hPx, st.cylFill, {
+        graduations: grads, box: vb, active: st.pouring, time: time,
+        label: 'cylinder same r, same h'
+      });
+      if (st.pouring) {
+        const lipX = coneX + rPx * Math.cos(tilt);
+        const lipY = coneY + rPx * Math.sin(tilt);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56,189,248,0.9)';
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(lipX, lipY);
+        ctx.quadraticCurveTo(lipX + (cylCx - lipX) * 0.65, lipY + 14, cylCx, info.surfY);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+      volGlassCone(coneX, coneY, rPx * 2, hPx, st.coneFill, tilt);
+      volPill('cone r=' + VOL.fmt(d.r) + ' h=' + VOL.fmt(d.h) +
+        ' slant=' + VOL.fmt(Math.hypot(d.r, d.h)),
+        coneRestCx, baseY + 24, vb, 13);
+      volPill(at >= 1 ? '3 cones = 1 cylinder!' :
+        'Pour ' + (st.pourIndex + 1) + ' of 3', cx, top + 56, vb, 14, '#7c3aed');
+      caption = 'cylinder ' + Math.round(st.cylFill * 100) + '% full · ' +
+        VOL.fmt(3 * V * st.cylFill) + ' cm³ (' + VOL.fmtL(3 * V * st.cylFill) +
+        ') · each cone = ⅓ cylinder';
+    } else if (a.mode === 'sphereCyl' || a.mode === 'hemiCyl') {
+      const isSphere = a.mode === 'sphereCyl';
+      const rPx = Math.min(84, W * 0.18);
+      const cylH = isSphere ? 2 * rPx : rPx;
+      const fill = VOL.sphereFill(t);
+      const V = VOL.volumeCm3(obj);
+      const leftCx = cx - W * 0.24, rightCx = cx + W * 0.24;
+      const lower = VOL.ease01(at / 0.25);
+      const dropOff = (1 - lower) * 54;
+      // left matching cylinder back + solid lowering in
+      ctx.save();
+      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
+      ctx.fillRect(leftCx - rPx, baseY - cylH, rPx * 2, cylH);
+      const grad = ctx.createRadialGradient(
+        leftCx - rPx * 0.34, baseY - cylH + rPx * 0.6, rPx * 0.08,
+        leftCx, baseY - cylH / 2, rPx * 1.05);
+      grad.addColorStop(0, '#ddd6fe');
+      grad.addColorStop(0.45, '#8b5cf6');
+      grad.addColorStop(1, '#4c1d95');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      if (isSphere) ctx.arc(leftCx, baseY - rPx - dropOff, rPx, 0, Math.PI * 2);
+      else ctx.arc(leftCx, baseY - dropOff, rPx, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15,23,42,0.5)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(leftCx, isSphere ? baseY - rPx - dropOff : baseY - dropOff,
+        rPx, rPx * 0.27, 0, 0, Math.PI);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      volGlassCylinder(leftCx, baseY, rPx, cylH, 0, {
+        box: vb, time: time,
+        label: (isSphere ? 'sphere' : 'hemisphere') + ' r=' + VOL.fmt(d.r) +
+          ' in cylinder h=' + (isSphere ? '2r' : 'r')
+      });
+      const grads = [
+        { frac: 1 / 3, label: '⅓' },
+        { frac: 2 / 3, label: '⅔ = ' + VOL.fmt(V) + ' cm³' },
+        { frac: 1, label: 'full = ' + VOL.fmt(V * 1.5) + ' cm³' }
+      ];
+      volGlassCylinder(rightCx, baseY, rPx, cylH, fill, {
+        graduations: grads, box: vb, hue: 'violet',
+        active: at > 0.2 && at < 0.85, time: time,
+        label: 'displaced volume'
+      });
+      // 2/3 comparison bar
+      const barP = VOL.ease01((at - 0.75) / 0.25);
+      if (barP > 0.01) {
+        const barW = Math.min(W * 0.72, 460), barH = 22;
+        const bx = cx - barW / 2, by = baseY + 44;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(bx, by, barW, barH, 7);
+        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.94)';
+        ctx.fill();
+        ctx.strokeStyle = '#94a3b8';
+        ctx.stroke();
+        ctx.clip();
+        ctx.fillStyle = '#8b5cf6';
+        ctx.fillRect(bx, by, barW * (2 / 3) * barP, barH);
+        ctx.fillStyle = 'rgba(148,163,184,0.35)';
+        ctx.fillRect(bx + barW * (2 / 3) * barP, by, barW * (1 / 3) * barP, barH);
+        ctx.restore();
+        if (barP > 0.6) {
+          volLabel((isSphere ? 'sphere' : 'hemisphere') + ' = ⅔ (' + VOL.fmt(V) + ' cm³)',
+            bx + barW / 3, by + barH / 2, 12, '#ffffff');
+          volLabel('empty ⅓', bx + barW * 5 / 6, by + barH / 2, 12);
+        }
+      }
+      caption = 'displaced ' + VOL.fmt(V * fill / (2 / 3)) + ' cm³ (' +
+        VOL.fmtL(V * fill / (2 / 3)) + ') · exactly ⅔ of matching cylinder';
+    } else if (a.mode === 'water') {
+      // Steel tap fills original vessel, then same water into a
+      // wider vessel: level lower. Exact same-volume levels.
+      const levels = VOL.waterLevels(1.6);
+      const V = VOL.volumeCm3(obj);
+      const phase1 = VOL.ease01(at / 0.45);
+      const phase2 = VOL.ease01((at - 0.5) / 0.45);
+      const hPx = Math.min(200, H * 0.54);
+      const drawVessel = (vcx, rPx, fillFrac, label, active) => {
+        if (obj.kind === 'cylinder') {
+          return volGlassCylinder(vcx, baseY, rPx, hPx, fillFrac, {
+            box: vb, active: active, time: time, label: label,
+            graduations: [0.25, 0.5, 0.75, 1].map((f) => ({ frac: f, label: '' }))
+          });
+        }
+        // rectangular glass tank for cube/cuboid
+        const tw = rPx * 2;
+        ctx.save();
+        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
+        ctx.fillRect(vcx - tw / 2, baseY - hPx, tw, hPx);
+        if (fillFrac > 0.002) {
+          const fh = hPx * Math.min(1, fillFrac);
+          const grad = ctx.createLinearGradient(vcx - tw / 2, baseY - fh, vcx + tw / 2, baseY);
+          grad.addColorStop(0, 'rgba(56,189,248,0.82)');
+          grad.addColorStop(1, 'rgba(3,105,161,0.92)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(vcx - tw / 2 + 1, baseY - fh, tw - 2, fh);
+          ctx.fillStyle = 'rgba(147,235,255,0.88)';
+          ctx.fillRect(vcx - tw / 2 + 1, baseY - fh - 2, tw - 2, 4);
+          if (active) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.ellipse(vcx, baseY - fh, 8 + (time * 30 % 26), 3, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(vcx - tw / 2, baseY - hPx, tw, hPx);
+        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.65)';
+        ctx.fillRect(vcx - tw / 2 + 5, baseY - hPx + 6, 5, hPx - 12);
+        ctx.restore();
+        volPill(label, vcx, baseY + 24, vb, 13);
+        return { surfY: baseY - hPx * Math.min(1, fillFrac) };
+      };
+      const r1 = Math.min(62, W * 0.13);
+      const info1 = drawVessel(cx - W * 0.24, r1, phase1 * levels.original,
+        'original base', phase1 > 0.02 && phase1 < 0.98);
+      const info2 = drawVessel(cx + W * 0.24, r1 * Math.sqrt(levels.wideFactor),
+        phase2 * levels.wider, 'wider base — same water',
+        phase2 > 0.02 && phase2 < 0.98);
+      const tapScale = Math.max(0.7, Math.min(1.05, W / 620));
+      if (at < 0.5) {
+        volTap(cx - W * 0.24, Math.max(top + 52, baseY - hPx - 46), tapScale,
+          VOL.ease01(at / 0.06) * (1 - VOL.ease01((at - 0.42) / 0.06)),
+          phase1 > 0.02 && phase1 < 0.98 ? 1 : 0, info1.surfY, time);
+      } else {
+        volTap(cx + W * 0.24, Math.max(top + 52, baseY - hPx - 46), tapScale,
+          VOL.ease01((at - 0.5) / 0.06) * (1 - VOL.ease01((at - 0.92) / 0.06)),
+          phase2 > 0.02 && phase2 < 0.98 ? 1 : 0, info2.surfY, time);
+      }
+      const poured = V * Math.max(phase1, phase2);
+      caption = 'same water ' + VOL.fmt(poured) + ' cm³ (' + VOL.fmtL(poured) +
+        ') · wider base → lower level · V = base area × height';
+    }
+
+    if (caption) volPill(caption, cx, baseY + 52, vb, 13.5);
+    // formula revealed last, terms highlighted in turn
+    if (t > 0.85) {
+      const f = VOL.volumeFormula(obj);
+      const parts = [
+        { text: 'Volume = ', col: null },
+        { text: f.symbolic, col: hiBase ? '#0284c7' : null },
+        { text: ' = ' + f.numeric + ' = ', col: null },
+        { text: VOL.fmt(f.total) + ' cm³', col: hiH ? '#059669' : null },
+        { text: ' · SA = ' + VOL.fmt(VOL.surfaceAreaCm2(obj)) + ' cm²', col: null }
+      ];
+      ctx.save();
+      ctx.font = '700 16px Inter, sans-serif';
+      const tw = parts.reduce((sum, part) => sum + ctx.measureText(part.text).width, 0);
+      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(30,41,59,0.97)' : 'rgba(255,255,255,0.97)';
+      ctx.strokeStyle = '#7c3aed';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cx - tw / 2 - 14, top + H - 44, tw + 28, 34, 10);
+      ctx.fill(); ctx.stroke();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      let tx = cx - tw / 2;
+      for (const part of parts) {
+        ctx.fillStyle = part.col ||
+          (currentTheme === 'dark' ? '#f1f5f9' : '#0f172a');
+        ctx.fillText(part.text, tx, top + H - 26);
+        tx += ctx.measureText(part.text).width;
+      }
+      ctx.restore();
+    }
+    // ✕ close button (top-right, above clip content)
     ctx.save();
     ctx.beginPath();
     ctx.arc(vb.closeX, vb.closeY, vb.closeR, 0, Math.PI * 2);
@@ -9746,7 +10525,6 @@ const GeoSolids3D = (function () {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
     ctx.stroke();
-    ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2.6;
     ctx.lineCap = 'round';
     const xr = vb.closeR * 0.45;
@@ -9757,178 +10535,6 @@ const GeoSolids3D = (function () {
     ctx.lineTo(vb.closeX - xr, vb.closeY + xr);
     ctx.stroke();
     ctx.restore();
-    const ease = t * t * (3 - 2 * t);
-    const colors = ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed'];
-    let caption = '';
-
-    if (a.mode === 'cubes') {
-      const c = VOL.unitCubeCounts(obj);
-      const cell = Math.min(44, (W * 0.62) / (c.l + c.b * 0.45), (H * 0.55) / (c.h + c.b * 0.26));
-      const ox = cx - (c.l + c.b * 0.45) * cell / 2;
-      const shown = Math.floor(t * c.total + 1e-9);
-      volCubeBlock(ox, baseY, cell, c.l, c.b, c.h, shown, colors);
-      const layers = Math.min(c.h, Math.floor(shown / c.perLayer));
-      caption = shown + ' / ' + c.total + ' unit cubes · one layer = ' + c.l + ' × ' + c.b +
-        ' = ' + c.perLayer + ' · layers done: ' + layers + ' of ' + c.h +
-        (c.exact ? '' : ' (picture rounded to whole cubes)');
-    } else if (a.mode === 'slices') {
-      const n = 10;
-      const shownSlices = Math.max(0, Math.min(n, Math.floor(t * n + 1e-9)));
-      if (obj.kind === 'triPrism') {
-        const triH = d.a * Math.sqrt(3) / 2;
-        const cellW = Math.min(34, W * 0.55 / n);
-        const triPx = Math.min(150, H * 0.42);
-        const x0 = cx - n * cellW / 2;
-        for (let i = 0; i < shownSlices; i++) {
-          const x = x0 + i * cellW;
-          ctx.beginPath();
-          ctx.moveTo(x, baseY); ctx.lineTo(x + triPx * 0.72, baseY);
-          ctx.lineTo(x + triPx * 0.36, baseY - triPx);
-          ctx.closePath();
-          ctx.fillStyle = colors[i % colors.length] + '88';
-          ctx.fill();
-          ctx.strokeStyle = colors[i % colors.length];
-          ctx.lineWidth = 1.6; ctx.stroke();
-        }
-        caption = shownSlices + ' / ' + n + ' triangular slices · base area = √3/4 × ' +
-          VOL.fmt(d.a) + '² = ' + VOL.fmt(Math.sqrt(3) / 4 * d.a * d.a) +
-          ' cm² · length ' + VOL.fmt(d.l) + ' cm (triangle height ' + VOL.fmt(triH) + ' cm)';
-      } else {
-        const rPx = Math.min(95, W * 0.2), hPx = Math.min(210, H * 0.58);
-        const sliceH = hPx / n;
-        for (let i = 0; i < shownSlices; i++) {
-          volCylinder(cx, baseY - i * sliceH, rPx, sliceH, 0, null);
-          ctx.save();
-          ctx.beginPath();
-          ctx.ellipse(cx, baseY - (i + 1) * sliceH, rPx, rPx * 0.32, 0, 0, Math.PI * 2);
-          ctx.fillStyle = colors[i % colors.length] + '66';
-          ctx.fill();
-          ctx.restore();
-        }
-        caption = shownSlices + ' / ' + n + ' circular slices · base area = πr² = π × ' +
-          VOL.fmt(d.r) + '² = ' + VOL.fmt(Math.PI * d.r * d.r) +
-          ' cm² · height ' + VOL.fmt(d.h) + ' cm';
-      }
-    } else if (a.mode === 'pour') {
-      const rPx = Math.min(82, W * 0.18), hPx = Math.min(200, H * 0.55);
-      const poursFloat = t * 3;
-      const fullPours = Math.floor(poursFloat + 1e-9);
-      const frac = poursFloat - fullPours;
-      const cylFill = VOL.pourFraction(fullPours + frac);
-      const coneFill = t >= 1 ? 0 : 1 - frac;
-      volCone(cx - W * 0.24, baseY, rPx, hPx, coneFill,
-        'cone r=' + VOL.fmt(d.r) + ' h=' + VOL.fmt(d.h));
-      volCylinder(cx + W * 0.24, baseY, rPx, hPx, cylFill,
-        'cylinder same r, same h');
-      if (frac > 0.03 && frac < 0.97 && t < 1) {
-        ctx.save();
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = 4;
-        ctx.setLineDash([7, 6]);
-        ctx.beginPath();
-        ctx.moveTo(cx - W * 0.24 + rPx * 0.5, baseY - hPx * 0.72);
-        ctx.quadraticCurveTo(cx, baseY - hPx * 1.08, cx + W * 0.24, baseY - hPx * (0.25 + cylFill * 0.7));
-        ctx.stroke();
-        ctx.restore();
-      }
-      caption = 'pours: ' + Math.min(3, fullPours + (frac > 0 ? 1 : 0)) + ' of 3 · cylinder ' +
-        Math.round(cylFill * 100) + '% full (each cone = ⅓ of cylinder)';
-    } else if (a.mode === 'sphereCyl' || a.mode === 'hemiCyl') {
-      const isSphere = a.mode === 'sphereCyl';
-      const rPx = Math.min(88, W * 0.19);
-      const cylH = isSphere ? 2 * rPx : rPx;
-      const fill = ease * VOL.sphereCylinderRatio();
-      volCylinder(cx + W * 0.23, baseY, rPx, cylH, fill,
-        isSphere ? 'cylinder r, h = 2r' : 'cylinder r, h = r');
-      // solid on the left
-      ctx.save();
-      ctx.beginPath();
-      if (isSphere) ctx.arc(cx - W * 0.23, baseY - rPx, rPx, 0, Math.PI * 2);
-      else ctx.arc(cx - W * 0.23, baseY, rPx, Math.PI, 0);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(124,58,237,0.45)';
-      ctx.fill();
-      ctx.strokeStyle = '#7c3aed';
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.ellipse(cx - W * 0.23, isSphere ? baseY - rPx : baseY, rPx, rPx * 0.32, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-      volLabel((isSphere ? 'sphere' : 'hemisphere') + ' r=' + VOL.fmt(d.r),
-        cx - W * 0.23, baseY + 22, 14);
-      caption = (isSphere ? 'sphere' : 'hemisphere') + ' fills ' +
-        Math.round(fill * 100) + '% of its cylinder → exactly ⅔';
-    } else if (a.mode === 'water') {
-      // same water in narrow vs wide container
-      const fillT = Math.min(1, t * 1.6);
-      const wideT = Math.max(0, Math.min(1, (t - 0.45) / 0.55));
-      if (obj.kind === 'cylinder') {
-        volCylinder(cx - W * 0.24, baseY, 58, 190, fillT * 0.8, 'narrow base');
-        volCylinder(cx + W * 0.24, baseY, 96, 190, wideT * 0.8 * Math.pow(58 / 96, 2), 'wide base — same water');
-      } else {
-        const drawTank = (tx, tw, frac, label) => {
-          const th = 190;
-          ctx.save();
-          ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
-          ctx.lineWidth = 2.4;
-          ctx.strokeRect(tx - tw / 2, baseY - th, tw, th);
-          ctx.fillStyle = 'rgba(37,99,235,0.55)';
-          const fh = th * Math.min(1, frac);
-          ctx.fillRect(tx - tw / 2 + 2, baseY - fh, tw - 4, fh - 2);
-          ctx.restore();
-          volLabel(label, tx, baseY + 22, 14);
-        };
-        drawTank(cx - W * 0.24, 105, fillT * 0.8, 'narrow base');
-        drawTank(cx + W * 0.24, 185, wideT * 0.8 * 105 / 185, 'wide base — same water');
-      }
-      caption = 'equal water → level rises less in the wider base · volume = base area × height';
-    } else if (a.mode === 'same') {
-      const cuboids = VOL.sameVolumeCuboids();
-      const cell = Math.min(30, W * 0.26 / 8.6);
-      cuboids.forEach((cb, idx) => {
-        const shown = Math.max(0, Math.min(24, Math.floor((t * 3 - idx) * 24 + 1e-9)));
-        const ox = cx - W / 2 + 34 + idx * (W / 3);
-        volCubeBlock(ox, baseY, cell, cb.l, cb.b, cb.h, shown, [colors[idx]]);
-        volLabel(cb.l + ' × ' + cb.b + ' × ' + cb.h + ' = ' + shown + ' cubes',
-          ox + cb.l * cell / 2, baseY + 22, 13.5);
-      });
-      caption = 'three different shapes — count the cubes in each';
-    } else if (a.mode === 'scaling') {
-      const steps = VOL.scalingSteps();
-      const stage = Math.min(2, Math.floor(t * 3));
-      const cellBase = Math.min(34, W * 0.2 / 3.6);
-      steps.forEach((st, idx) => {
-        const ox = cx - W / 2 + 44 + idx * (W / 3);
-        const shown = idx < stage ? st.volume : (idx === stage ? Math.floor(((t * 3) - stage) * st.volume + 1e-9) : 0);
-        volCubeBlock(ox, baseY, cellBase, st.side, st.side, st.side, shown, [colors[idx]]);
-        volLabel('side ' + st.side + ' → ' + st.volume + ' cubes',
-          ox + st.side * cellBase / 2, baseY + 22, 13.5);
-      });
-      caption = 'side ×2 → volume ×8 · side ×3 → volume ×27';
-    }
-
-    if (caption) volLabel(caption, cx, baseY + 48, 14);
-    // formula revealed last
-    if (t > 0.85) {
-      const f = VOL.volumeFormula(obj);
-      const text = 'Volume = ' + f.symbolic + ' = ' + f.numeric + ' = ' +
-        VOL.fmt(f.total) + ' cm³ · Surface area = ' + VOL.fmt(VOL.surfaceAreaCm2(obj)) + ' cm²';
-      ctx.save();
-      ctx.font = '700 16px Inter, sans-serif';
-      const tw = ctx.measureText(text).width;
-      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(30,41,59,0.97)' : 'rgba(255,255,255,0.97)';
-      ctx.strokeStyle = '#7c3aed';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(cx - tw / 2 - 14, top + H - 44, tw + 28, 34, 10);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, cx, top + H - 26);
-      ctx.restore();
-    }
     ctx.restore();
   }
 
@@ -10087,7 +10693,7 @@ const GeoSolids3D = (function () {
       '<button type="button" id="s3dVolBtn" title="Animate volume — formula revealed last" style="cursor:pointer;padding:3px 9px;border-radius:999px;font-weight:700;border:' +
       (volA.mode ? '2px solid #7c3aed;background:#7c3aed;color:#ffffff' : '2px solid #94a3b8;background:transparent;color:inherit') +
       ';">' + (volA.playing ? '⏸ Volume' : '▶ Volume') + '</button>' +
-      '<button type="button" id="s3dVolStep" style="cursor:pointer;">Step ▸</button>' +
+      '<button type="button" id="s3dVolReroll" title="Roll the demo back to the start" style="cursor:pointer;">↩ Reroll</button>' +
       '<button type="button" id="s3dVolSpeed" style="cursor:pointer;">Speed ×' + (volA.speed || 1) + '</button>' +
       '<span id="s3dVolProgress" style="font-weight:700;">' +
       Math.round(Math.max(0, Math.min(1, volA.t || 0)) * 100) + '%</span>' +
@@ -10171,21 +10777,20 @@ const GeoSolids3D = (function () {
     if (volBtn) volBtn.addEventListener('click', () => {
       const mode = el.querySelector('#s3dVolMode').value;
       const a = sel.volAnim || {};
-      if (a.mode === mode && a.playing) volSetAnim(sel, { playing: false });
-      else if (a.mode === mode && a.t > 0 && a.t < 1) volSetAnim(sel, { playing: true });
-      else volSetAnim(sel, { mode: mode, t: 0, playing: true });
+      if (a.mode === mode && a.playing && a.dir !== -1) volSetAnim(sel, { playing: false });
+      else if (a.mode === mode && a.t > 0 && a.t < 1) volSetAnim(sel, { playing: true, dir: 1 });
+      else volSetAnim(sel, { mode: mode, t: 0, playing: true, dir: 1 });
     });
     const volModeSel = el.querySelector('#s3dVolMode');
     if (volModeSel) volModeSel.addEventListener('change', () => {
       volSetAnim(sel, { mode: volModeSel.value, t: 0, playing: false });
     });
-    const volStep = el.querySelector('#s3dVolStep');
-    if (volStep) volStep.addEventListener('click', () => {
+    const volReroll = el.querySelector('#s3dVolReroll');
+    if (volReroll) volReroll.addEventListener('click', () => {
       const a = sel.volAnim || {};
       const mode = a.mode || el.querySelector('#s3dVolMode').value;
-      volSetAnim(sel, { mode: mode, playing: false,
-        t: Math.max(0, Math.min(1, (a.mode === mode ? a.t || 0 : 0) + 0.1)),
-        });
+      const fromT = (a.mode === mode && a.t > 0) ? a.t : 1;
+      volSetAnim(sel, { mode: mode, t: fromT, playing: true, dir: -1 });
     });
     const volSpeed = el.querySelector('#s3dVolSpeed');
     if (volSpeed) volSpeed.addEventListener('click', () => {
