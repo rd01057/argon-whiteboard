@@ -2073,7 +2073,8 @@
     }
 
     // v6.0: advance perimeter/area animations (teacher syncs progress)
-    const geo2dPlaying = tickGeo2dAnimations();
+    // v6.1: + volume animations on 3D solids (same sync approach)
+    const geo2dPlaying = tickGeo2dAnimations() || tickVolumeAnimations();
 
     // 5. Draw Shapes
     for (const sh of board.shapes) {
@@ -2398,7 +2399,7 @@
   let geo2dControlsEl = null;
   let geo2dControlsKey = null;
 
-  function geo2dAnimDuration(mode) { return mode === 'area' ? 7000 : 6000; }
+  function geo2dAnimDuration(mode) { return mode === 'area' || mode === 'unroll' ? 7000 : 6000; }
 
   // Advance every playing animation; returns true while any is playing
   // so renderBoard keeps the frame loop alive.
@@ -2662,6 +2663,47 @@
     ctx.restore();
   }
 
+  // v6.1 perimeter unroll (rotated frame): boundary pieces peel off
+  // side by side and straighten into one line below the shape; each
+  // piece keeps its side colour and length label, total marked.
+  function drawGeo2dUnroll(sh, t) {
+    const layout = GEO2D.unrollLayout(sh, t);
+    const totalPx = layout.totalCm * GEO2D.PX;
+    const cx = sh.x + sh.w / 2;
+    const ly = sh.y + sh.h + 44;
+    const lx = cx - totalPx / 2;
+    ctx.save();
+    ctx.lineCap = 'butt';
+    // faint full-length guide + end ticks
+    ctx.strokeStyle = currentTheme === 'dark' ? '#475569' : '#cbd5e1';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + totalPx, ly); ctx.stroke();
+    ctx.lineWidth = 2.5;
+    [lx, lx + totalPx].forEach((tx) => {
+      ctx.beginPath(); ctx.moveTo(tx, ly - 9); ctx.lineTo(tx, ly + 9); ctx.stroke();
+    });
+    layout.pieces.forEach((item) => {
+      if (item.shownCm <= 0) return;
+      const color = GEO2D_SIDE_COLORS[item.piece.colorIndex % GEO2D_SIDE_COLORS.length];
+      const x0 = lx + item.startCm * GEO2D.PX;
+      const x1 = x0 + item.shownCm * GEO2D.PX;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.moveTo(x0, ly); ctx.lineTo(x1, ly); ctx.stroke();
+      // joint tick between pieces
+      ctx.strokeStyle = currentTheme === 'dark' ? '#0f172a' : '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x0, ly - 8); ctx.lineTo(x0, ly + 8); ctx.stroke();
+      if (item.shownCm >= item.piece.lenCm - 1e-9) {
+        geo2dLabel(item.piece.label + ' cm', (x0 + x1) / 2, ly - 20, 13, color);
+      }
+    });
+    const shownCm = layout.pieces.reduce((a, i) => a + i.shownCm, 0);
+    geo2dLabel('straight line = ' + GEO2D.fmt(shownCm) + ' cm of ' +
+      GEO2D.fmt(layout.totalCm) + ' cm', cx, ly + 24, 14);
+    ctx.restore();
+  }
+
   // Formula + counter line, drawn unrotated below the shape so it is
   // always readable whatever the rotation.
   function drawGeo2dFormula(sh) {
@@ -2670,7 +2712,7 @@
     const cx = sh.x + sh.w / 2, cy = sh.y + sh.h / 2;
     const rad = Math.hypot(sh.w, sh.h) / 2;
     let text;
-    if (sh.anim.mode === 'perimeter') {
+    if (sh.anim.mode === 'perimeter' || sh.anim.mode === 'unroll') {
       const f = GEO2D.perimeterFormula(sh);
       const coveredCm = GEO2D.perimeterCm(sh) * t;
       text = 'Perimeter = ' + f.symbolic + ' = ' + f.numeric + ' = ' +
@@ -2719,6 +2761,7 @@
     ctx.lineJoin = 'round';
     ctx.stroke();
     if (sh.anim && sh.anim.mode === 'perimeter') drawGeo2dPerimeter(sh, GEO2D.clamp01(sh.anim.t));
+    if (sh.anim && sh.anim.mode === 'unroll') drawGeo2dUnroll(sh, GEO2D.clamp01(sh.anim.t));
     if (sh.anim && sh.anim.mode === 'area') drawGeo2dArea(sh, GEO2D.clamp01(sh.anim.t));
     drawGeo2dLabels(sh);
     ctx.restore();
@@ -2811,6 +2854,9 @@
     html += btn('geo2dAreaBtn',
       anim.mode === 'area' && anim.playing ? '⏸ Area' : '▶ Area',
       'Animate area — squares / cut-and-rearrange', anim.mode === 'area');
+    html += btn('geo2dUnrollBtn',
+      anim.mode === 'unroll' && anim.playing ? '⏸ Unroll' : '▶ Unroll',
+      'Perimeter unroll — boundary straightens into one line', anim.mode === 'unroll');
     html += btn('geo2dStepBtn', 'Step ▸', 'Advance animation one step', false);
     html += btn('geo2dSpeedBtn', 'Speed ×' + (anim.speed || 1), 'Animation speed', false);
     html += '<span id="geo2dProgress" style="white-space:nowrap;font-weight:700;">' +
@@ -2818,11 +2864,22 @@
     html += '<span style="display:flex;align-items:center;gap:4px;white-space:nowrap;">Size ' +
       '<button type="button" id="geo2dSizeMinus" title="Smaller" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">−</button>' +
       '<button type="button" id="geo2dSizePlus" title="Bigger" style="width:24px;height:24px;cursor:pointer;font-size:15px;line-height:1;">+</button></span>';
+    // v6.1 manual dimensions (cm): type exact values; drag resize
+    // still works too. Change applies on Enter / leaving the field.
+    const dimVals = GEO2D.dimFieldValues(sel);
+    html += '<span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+      (GEO2D.DIM_FIELDS[sel.geo] || []).map((f) =>
+        '<label style="display:flex;align-items:center;gap:3px;white-space:nowrap;">' + f[1] +
+        ' <input type="number" min="0.5" max="60" step="0.5" data-geo2d-dim="' + f[0] +
+        '" value="' + GEO2D.fmt(dimVals[f[0]]) +
+        '" style="width:56px;padding:2px 4px;border-radius:6px;border:1.5px solid #94a3b8;font-weight:700;">cm</label>'
+      ).join('') + '</span>';
     html += '<button type="button" id="geo2dCloneBtn" style="cursor:pointer;">Clone</button>';
     html += '<button type="button" id="geo2dDeleteBtn" style="cursor:pointer;">Delete</button>';
     el.innerHTML = html;
     el.style.display = 'flex';
-    geo2dControlsKey = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1);
+    geo2dControlsKey = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1) +
+      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {});
     const toggleMode = (mode) => {
       const a = sel.anim || {};
       if (a.mode === mode && a.playing) {
@@ -2835,6 +2892,29 @@
     };
     el.querySelector('#geo2dPerimeterBtn').addEventListener('click', () => toggleMode('perimeter'));
     el.querySelector('#geo2dAreaBtn').addEventListener('click', () => toggleMode('area'));
+    el.querySelector('#geo2dUnrollBtn').addEventListener('click', () => toggleMode('unroll'));
+    el.querySelectorAll('[data-geo2d-dim]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const field = input.getAttribute('data-geo2d-dim');
+        const res = GEO2D.applyDimCm(sel, field, Number(input.value));
+        if (!res) {
+          showToast('That size is not possible for this shape — check the value');
+          refreshGeo2dControls();
+          return;
+        }
+        pushHistory();
+        const cx = sel.x + sel.w / 2, cy = sel.y + sel.h / 2;
+        sel.w = Math.round(res.w); sel.h = Math.round(res.h);
+        sel.geoParams = res.geoParams;
+        sel.x = Math.round(cx - sel.w / 2);
+        sel.y = Math.round(cy - sel.h / 2);
+        window.BoardSync.send('shape_update', sel);
+        scheduleCloudSave();
+        refreshGeo2dControls();
+        requestRender();
+      });
+      input.addEventListener('keydown', (e) => { e.stopPropagation(); });
+    });
     el.querySelector('#geo2dStepBtn').addEventListener('click', () => {
       const a = sel.anim || {};
       geo2dSetAnim(sel, {
@@ -2852,6 +2932,10 @@
       const cx = sel.x + sel.w / 2, cy = sel.y + sel.h / 2;
       sel.w = Math.max(60, Math.min(900, Math.round(sel.w * factor)));
       sel.h = Math.max(60, Math.min(900, Math.round(sel.h * factor)));
+      if (sel.geoParams) { // v6.1: keep exact skew/inset proportional
+        if (isFinite(sel.geoParams.skewCm)) sel.geoParams.skewCm *= factor;
+        if (isFinite(sel.geoParams.insetCm)) sel.geoParams.insetCm *= factor;
+      }
       if (sel.geo === 'square' || sel.geo === 'circle') sel.h = sel.w;
       sel.x = Math.round(cx - sel.w / 2);
       sel.y = Math.round(cy - sel.h / 2);
@@ -2874,8 +2958,14 @@
     }
     const el = ensureGeo2dControls();
     const anim = sel.anim || {};
-    const key = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1);
-    if (geo2dControlsKey !== key) refreshGeo2dControls();
+    const key = sel.id + '|' + anim.mode + '|' + anim.playing + '|' + (anim.speed || 1) +
+      '|' + sel.w + 'x' + sel.h + '|' + JSON.stringify(sel.geoParams || {});
+    const typing = el.contains(document.activeElement) &&
+      document.activeElement.tagName === 'INPUT';
+    if (geo2dControlsKey !== key && !typing) {
+      refreshGeo2dControls();
+      geo2dControlsKey = key;
+    }
     const prog = el.querySelector('#geo2dProgress');
     if (prog) prog.textContent = Math.round(GEO2D.clamp01(anim.t) * 100) + '%';
     const rect = canvas.getBoundingClientRect();
@@ -5711,6 +5801,13 @@
       obj.y = ny;
       obj.w = nw;
       obj.h = nh;
+      if (obj.geoParams && orig.w) { // v6.1: exact skew/inset follow drag
+        const fx = nw / orig.w;
+        const base = orig.geoParams || obj.geoParams;
+        obj.geoParams = Object.assign({}, base);
+        if (isFinite(base.skewCm)) obj.geoParams.skewCm = base.skewCm * fx;
+        if (isFinite(base.insetCm)) obj.geoParams.insetCm = base.insetCm * fx;
+      }
       // v4.7: image resize sends geometry only (see updatePayloadFor)
       window.BoardSync.send(interaction.category + '_update', updatePayloadFor(interaction.category, obj), 40);
       requestRender();
@@ -6484,9 +6581,22 @@
     function isGeo(sh) { return !!(sh && KINDS.indexOf(sh.geo) >= 0); }
     // Parallelogram horizontal skew (px): fixed ratio of height so the
     // shape stays a parallelogram at any resize. Default: h=4cm, skew=3cm.
-    function skewPx(sh) { return Math.min(sh.h * 0.75, sh.w * 0.45); }
+    // v6.1: manual dimensions may store exact skew/inset (cm) in
+    // sh.geoParams; drag-resize scales them (see transform handler).
+    // Without geoParams the v6.0 fixed ratios apply unchanged.
+    function skewPx(sh) {
+      if (sh.geoParams && isFinite(sh.geoParams.skewCm)) {
+        return Math.max(0, Math.min(sh.w * 0.9, sh.geoParams.skewCm * PX));
+      }
+      return Math.min(sh.h * 0.75, sh.w * 0.45);
+    }
     // Trapezium top inset each side (px). Default: bottom 9, top 3, inset 3.
-    function insetPx(sh) { return sh.w / 3; }
+    function insetPx(sh) {
+      if (sh.geoParams && isFinite(sh.geoParams.insetCm)) {
+        return Math.max(0, Math.min(sh.w * 0.49, sh.geoParams.insetCm * PX));
+      }
+      return sh.w / 3;
+    }
 
     // Vertices in unrotated board coords, clockwise from top-left area.
     function vertices(sh) {
@@ -6688,8 +6798,109 @@
       }
       return wedges;
     }
+    // ---- v6.1 manual dimension entry (exact cm, drag still works) ----
+    // Field list per shape: [key, label]. Editing one field applies that
+    // field exactly and keeps the others where geometry allows.
+    var DIM_FIELDS = {
+      rectangle: [['l', 'Length'], ['b', 'Breadth']],
+      square: [['a', 'Side']],
+      trapezium: [['top', 'Top a'], ['bottom', 'Bottom b'], ['height', 'Height h'], ['leg', 'Leg']],
+      parallelogram: [['base', 'Base'], ['height', 'Height h'], ['side', 'Side']],
+      rhombus: [['d1', 'Diagonal d₁'], ['d2', 'Diagonal d₂'], ['side', 'Side']],
+      circle: [['r', 'Radius r'], ['d', 'Diameter d']]
+    };
+    function dimFieldValues(sh) {
+      var d = dimsCm(sh), out = {};
+      (DIM_FIELDS[sh.geo] || []).forEach(function (f) { out[f[0]] = d[f[0]]; });
+      return out;
+    }
+    // Returns {w, h, geoParams} in px/cm, or null if the value is
+    // geometrically impossible (e.g. leg shorter than height).
+    function applyDimCm(sh, field, valueCm) {
+      var v = Number(valueCm);
+      if (!isFinite(v) || v < 0.5 || v > 60) return null;
+      var d = dimsCm(sh), wCm = sh.w / PX, hCm = sh.h / PX;
+      var params = {};
+      if (sh.geoParams) { for (var k in sh.geoParams) params[k] = sh.geoParams[k]; }
+      switch (sh.geo) {
+        case 'rectangle':
+          if (field === 'l') wCm = v; else if (field === 'b') hCm = v; else return null;
+          break;
+        case 'square':
+          if (field !== 'a') return null; wCm = hCm = v; break;
+        case 'circle':
+          if (field === 'r') wCm = hCm = 2 * v;
+          else if (field === 'd') wCm = hCm = v; else return null;
+          break;
+        case 'rhombus':
+          if (field === 'd1') wCm = v;
+          else if (field === 'd2') hCm = v;
+          else if (field === 'side') {
+            var f = v / d.side; wCm *= f; hCm *= f;
+          } else return null;
+          break;
+        case 'parallelogram': {
+          var skew = skewPx(sh) / PX;
+          if (field === 'base') wCm = v + skew;
+          else if (field === 'height') hCm = v;
+          else if (field === 'side') {
+            if (v <= d.height) return null; // side must exceed height
+            skew = Math.sqrt(v * v - d.height * d.height);
+            wCm = d.base + skew;
+          } else return null;
+          params.skewCm = skew;
+          break;
+        }
+        case 'trapezium': {
+          var inset = insetPx(sh) / PX;
+          if (field === 'top') {
+            if (v >= d.bottom) return null; // top must be shorter than bottom
+            inset = (d.bottom - v) / 2;
+          } else if (field === 'bottom') {
+            if (v <= d.top) return null;
+            inset = (v - d.top) / 2; wCm = v;
+          } else if (field === 'height') hCm = v;
+          else if (field === 'leg') {
+            if (v <= d.height) return null;
+            inset = Math.sqrt(v * v - d.height * d.height);
+            wCm = d.top + 2 * inset;
+          } else return null;
+          params.insetCm = inset;
+          break;
+        }
+        default: return null;
+      }
+      if (wCm < 0.5 || hCm < 0.5 || wCm > 80 || hCm > 80) return null;
+      return { w: wCm * PX, h: hCm * PX, geoParams: params };
+    }
+    // ---- v6.1 perimeter unroll: boundary pieces in walking order ----
+    // Each piece: {lenCm, colorIndex, label}; circle is one 2πr piece.
+    function unrollPieces(sh) {
+      if (sh.geo === 'circle') {
+        var r = dimsCm(sh).r;
+        return [{ lenCm: 2 * Math.PI * r, colorIndex: 0, label: '2πr = ' + fmt(2 * Math.PI * r) }];
+      }
+      return sideLengthsPx(sh).map(function (px, i) {
+        return { lenCm: px / PX, colorIndex: i, label: fmt(px / PX) };
+      });
+    }
+    // How much of each piece is laid straight at progress t (0..1):
+    // pieces peel one by one; returns [{piece, shownCm, startCm}].
+    function unrollLayout(sh, t) {
+      var pieces = unrollPieces(sh);
+      var total = pieces.reduce(function (a, p) { return a + p.lenCm; }, 0);
+      var budget = clamp01(t) * total, start = 0, out = [];
+      pieces.forEach(function (p) {
+        var shown = Math.max(0, Math.min(p.lenCm, budget));
+        out.push({ piece: p, shownCm: shown, startCm: start });
+        budget -= p.lenCm; start += p.lenCm;
+      });
+      return { pieces: out, totalCm: total };
+    }
     return {
       PX: PX, KINDS: KINDS, LABELS: LABELS, DEFAULT_CM: DEFAULT_CM,
+      DIM_FIELDS: DIM_FIELDS, dimFieldValues: dimFieldValues,
+      applyDimCm: applyDimCm, unrollPieces: unrollPieces, unrollLayout: unrollLayout,
       FALLBACK_TYPE: FALLBACK_TYPE, clamp01: clamp01, fmt: fmt, isGeo: isGeo,
       vertices: vertices, sideLengthsPx: sideLengthsPx, radiusPx: radiusPx,
       perimeterCm: perimeterCm, areaCm2: areaCm2, polygonAreaCm2: polygonAreaCm2,
@@ -6702,6 +6913,209 @@
     };
   })();
   // @geo2d-end
+
+  // ---------------------------------------------------------
+  // v6.1 VOLUME + manual 3D dimensions (pure functions only,
+  // so volume-v610-test.js can extract and run this block).
+  // @vol-start
+  const VOL = (function () {
+    'use strict';
+    function fmt(n) { return String(Math.round(n * 100) / 100); }
+    // Whole-number default dimensions (cm) for class.
+    var DEFAULT_CM = {
+      cube: { a: 5 },
+      cuboid: { l: 6, b: 3, h: 4 },
+      rectPrism: { l: 6, b: 3, h: 4 },
+      squarePrism: { a: 4, h: 6 },
+      triPrism: { a: 4, l: 7 },
+      cylinder: { r: 3, h: 7 },
+      cone: { r: 3, h: 4 },
+      sphere: { r: 3 },
+      hemisphere: { r: 3 }
+    };
+    var DIM_FIELDS = {
+      cube: [['a', 'Side a']],
+      cuboid: [['l', 'Length l'], ['b', 'Breadth b'], ['h', 'Height h']],
+      rectPrism: [['l', 'Length l'], ['b', 'Breadth b'], ['h', 'Height h']],
+      squarePrism: [['a', 'Side a'], ['h', 'Length h']],
+      triPrism: [['a', 'Triangle side a'], ['l', 'Length l'], ['height', 'Triangle height']],
+      cylinder: [['r', 'Radius r'], ['d', 'Diameter d'], ['h', 'Height h']],
+      cone: [['r', 'Radius r'], ['d', 'Diameter d'], ['h', 'Height h'], ['slant', 'Slant height l']],
+      sphere: [['r', 'Radius r'], ['d', 'Diameter d']],
+      hemisphere: [['r', 'Radius r'], ['d', 'Diameter d']]
+    };
+    // Volume demo modes available per kind: [mode, label].
+    var MODES = {
+      cube: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
+      cuboid: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
+      rectPrism: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['same', 'Same volume, different shapes'], ['scaling', 'Scaling ×8']],
+      squarePrism: [['cubes', 'Unit cubes'], ['water', 'Water filling'], ['scaling', 'Scaling ×8']],
+      triPrism: [['slices', 'Slice stacking'], ['scaling', 'Scaling ×8']],
+      cylinder: [['slices', 'Slice stacking'], ['water', 'Water filling'], ['scaling', 'Scaling ×8']],
+      cone: [['pour', 'Cone pours ×3'], ['scaling', 'Scaling ×8']],
+      sphere: [['sphereCyl', 'Sphere in cylinder'], ['scaling', 'Scaling ×8']],
+      hemisphere: [['hemiCyl', 'Hemisphere in cylinder'], ['scaling', 'Scaling ×8']]
+    };
+    // Prediction pause points (t) + question, per mode. Animation
+    // pauses there once; teacher presses play again to reveal.
+    var CHECKPOINTS = {
+      cubes: [{ t: 0.45, q: 'Predict: one layer done — how many cubes in all?' }],
+      slices: [{ t: 0.45, q: 'Predict: base area × ? = volume' }],
+      pour: [{ t: 0.38, q: 'Predict: how many cones fill the cylinder?' }],
+      sphereCyl: [{ t: 0.45, q: 'Predict: sphere fills what part of the cylinder?' }],
+      hemiCyl: [{ t: 0.45, q: 'Predict: hemisphere fills what part of the cylinder?' }],
+      water: [{ t: 0.5, q: 'Predict: same water, wider base — level higher or lower?' }],
+      same: [{ t: 0.45, q: 'Predict: which cuboid has the biggest volume?' }],
+      scaling: [{ t: 0.45, q: 'Predict: side doubled — volume ×2 or ×8?' }]
+    };
+    function dimsCm(obj) {
+      var def = DEFAULT_CM[obj.kind] || { a: 5 };
+      var out = {}, k;
+      for (k in def) out[k] = def[k];
+      if (obj.dimsCm) for (k in obj.dimsCm) {
+        if (isFinite(obj.dimsCm[k]) && obj.dimsCm[k] > 0) out[k] = obj.dimsCm[k];
+      }
+      return out;
+    }
+    function fieldValues(obj) {
+      var d = dimsCm(obj), out = {};
+      (DIM_FIELDS[obj.kind] || []).forEach(function (f) {
+        if (f[0] === 'd') out.d = 2 * d.r;
+        else if (f[0] === 'slant') out.slant = Math.hypot(d.r, d.h);
+        else if (f[0] === 'height') out.height = d.a * Math.sqrt(3) / 2;
+        else out[f[0]] = d[f[0]];
+      });
+      return out;
+    }
+    // Apply one typed field exactly; returns new dimsCm or null.
+    function applyDimCm(obj, field, valueCm) {
+      var v = Number(valueCm);
+      if (!isFinite(v) || v < 0.5 || v > 60) return null;
+      var d = dimsCm(obj);
+      if (field === 'd') { if (!('r' in d)) return null; d.r = v / 2; }
+      else if (field === 'slant') {
+        if (obj.kind !== 'cone' || v <= d.r) return null;
+        d.h = Math.sqrt(v * v - d.r * d.r);
+      } else if (field === 'height') {
+        if (obj.kind !== 'triPrism') return null;
+        d.a = 2 * v / Math.sqrt(3);
+      } else if (field in d) d[field] = v;
+      else return null;
+      return d;
+    }
+    function volumeCm3(obj) {
+      var d = dimsCm(obj);
+      switch (obj.kind) {
+        case 'cube': return d.a * d.a * d.a;
+        case 'cuboid': case 'rectPrism': return d.l * d.b * d.h;
+        case 'squarePrism': return d.a * d.a * d.h;
+        case 'triPrism': return Math.sqrt(3) / 4 * d.a * d.a * d.l;
+        case 'cylinder': return Math.PI * d.r * d.r * d.h;
+        case 'cone': return Math.PI * d.r * d.r * d.h / 3;
+        case 'sphere': return 4 / 3 * Math.PI * Math.pow(d.r, 3);
+        case 'hemisphere': return 2 / 3 * Math.PI * Math.pow(d.r, 3);
+        default: return 0;
+      }
+    }
+    // Total surface area (cm²).
+    function surfaceAreaCm2(obj) {
+      var d = dimsCm(obj);
+      switch (obj.kind) {
+        case 'cube': return 6 * d.a * d.a;
+        case 'cuboid': case 'rectPrism': return 2 * (d.l * d.b + d.b * d.h + d.h * d.l);
+        case 'squarePrism': return 2 * d.a * d.a + 4 * d.a * d.h;
+        case 'triPrism': return Math.sqrt(3) / 2 * d.a * d.a + 3 * d.a * d.l;
+        case 'cylinder': return 2 * Math.PI * d.r * (d.r + d.h);
+        case 'cone': return Math.PI * d.r * (d.r + Math.hypot(d.r, d.h));
+        case 'sphere': return 4 * Math.PI * d.r * d.r;
+        case 'hemisphere': return 3 * Math.PI * d.r * d.r;
+        default: return 0;
+      }
+    }
+    function volumeFormula(obj) {
+      var d = dimsCm(obj), V = volumeCm3(obj);
+      var sym = '', num = '';
+      switch (obj.kind) {
+        case 'cube': sym = 'a³'; num = fmt(d.a) + '³'; break;
+        case 'cuboid': case 'rectPrism':
+          sym = 'l × b × h'; num = fmt(d.l) + ' × ' + fmt(d.b) + ' × ' + fmt(d.h); break;
+        case 'squarePrism': sym = 'a² × h'; num = fmt(d.a) + '² × ' + fmt(d.h); break;
+        case 'triPrism':
+          sym = '(√3/4 a²) × l';
+          num = '(√3/4 × ' + fmt(d.a) + '²) × ' + fmt(d.l); break;
+        case 'cylinder': sym = 'πr²h'; num = 'π × ' + fmt(d.r) + '² × ' + fmt(d.h); break;
+        case 'cone': sym = '⅓πr²h'; num = '⅓ × π × ' + fmt(d.r) + '² × ' + fmt(d.h); break;
+        case 'sphere': sym = '4/3πr³'; num = '4/3 × π × ' + fmt(d.r) + '³'; break;
+        case 'hemisphere': sym = '⅔πr³'; num = '⅔ × π × ' + fmt(d.r) + '³'; break;
+      }
+      return { symbolic: sym, numeric: num, total: V };
+    }
+    // Unit-cube counts for cube/cuboid filling (whole cm exact;
+    // other sizes round to nearest whole cubes for the picture,
+    // formula still uses exact typed dimensions).
+    function unitCubeCounts(obj) {
+      var d = dimsCm(obj), l, b, h;
+      if (obj.kind === 'cube') { l = b = h = d.a; }
+      else if (obj.kind === 'squarePrism') { l = d.h; b = d.a; h = d.a; }
+      else { l = d.l; b = d.b; h = d.h; }
+      var cl = Math.max(1, Math.min(10, Math.round(l)));
+      var cb = Math.max(1, Math.min(10, Math.round(b)));
+      var ch = Math.max(1, Math.min(10, Math.round(h)));
+      return { l: cl, b: cb, h: ch, perLayer: cl * cb, total: cl * cb * ch,
+        exact: cl === l && cb === b && ch === h };
+    }
+    // Cone pour: cylinder fill fraction after k pours (same r, h).
+    function pourFraction(pours) { return Math.max(0, Math.min(1, pours / 3)); }
+    // Sphere vs matching cylinder (r, h = 2r): exact 2/3.
+    function sphereCylinderRatio() { return 2 / 3; }
+    // Hemisphere vs cylinder (r, h = r): exact 2/3.
+    function hemisphereCylinderRatio() { return 2 / 3; }
+    // Same-volume demo cuboids: each exactly 24 unit cubes.
+    function sameVolumeCuboids() {
+      return [{ l: 4, b: 3, h: 2 }, { l: 6, b: 2, h: 2 }, { l: 8, b: 3, h: 1 }];
+    }
+    // Scaling: side 1, 2, 3 -> volumes 1, 8, 27 (doubling = ×8).
+    function scalingSteps() {
+      return [1, 2, 3].map(function (s) { return { side: s, volume: s * s * s }; });
+    }
+    // Engine proportions (geometry units) from exact cm dims, plus
+    // the cm extent so the caller can auto-fit the drawing scale.
+    function engineDims(obj) {
+      var d = dimsCm(obj);
+      switch (obj.kind) {
+        case 'cube': return { dims: { l: d.a, b: d.a, h: d.a }, extent: d.a };
+        case 'cuboid': case 'rectPrism':
+          return { dims: { l: d.l, b: d.b, h: d.h }, extent: Math.max(d.l, d.b, d.h) };
+        case 'squarePrism':
+          return { dims: { l: d.h, b: d.a, h: d.a }, extent: Math.max(d.h, d.a) };
+        case 'triPrism':
+          return { dims: { l: d.l, a: d.a }, extent: Math.max(d.l, d.a) };
+        case 'cylinder': case 'cone':
+          return { dims: { r: d.r, h: d.h }, extent: Math.max(2 * d.r, d.h) };
+        case 'sphere': case 'hemisphere':
+          return { dims: { r: d.r }, extent: 2 * d.r };
+        default: return null;
+      }
+    }
+    // Old (pre-v6.1) engine extent per kind, for auto-fit scaling.
+    var OLD_EXTENT = {
+      cube: 1, cuboid: 1.5, rectPrism: 1.6, squarePrism: 1.5,
+      triPrism: 1.4, cylinder: 1.2, cone: 1.2, sphere: 1, hemisphere: 1
+    };
+    return {
+      fmt: fmt, DEFAULT_CM: DEFAULT_CM, DIM_FIELDS: DIM_FIELDS, MODES: MODES,
+      CHECKPOINTS: CHECKPOINTS, dimsCm: dimsCm, fieldValues: fieldValues,
+      applyDimCm: applyDimCm, volumeCm3: volumeCm3,
+      surfaceAreaCm2: surfaceAreaCm2, volumeFormula: volumeFormula,
+      unitCubeCounts: unitCubeCounts, pourFraction: pourFraction,
+      sphereCylinderRatio: sphereCylinderRatio,
+      hemisphereCylinderRatio: hemisphereCylinderRatio,
+      sameVolumeCuboids: sameVolumeCuboids, scalingSteps: scalingSteps,
+      engineDims: engineDims, OLD_EXTENT: OLD_EXTENT
+    };
+  })();
+  // @vol-end
+
 
   // ---------------------------------------------------------
   // v4.10 3D SHAPES — geometry (pure functions only: no DOM,
@@ -7203,6 +7617,7 @@
   let s3dControlsEl = null; // floating toolbar div under the selected 3D shape
   let s3dControlsForId = null; // shape id the toolbar was last built for
   let s3dControlsForFill = null; // fill colour the toolbar was last built for
+  let s3dControlsForVol = null; // v6.1 volume/dims state the toolbar was built for
   let textSizeControlsEl = null; // v4.13: floating size bar under the selected text box
   let textSizeControlsForId = null; // text id the size bar was last built for
   let textSizeHistoryPushed = false; // v4.13: one undo step per size gesture
@@ -8781,10 +9196,20 @@ const GeoSolids3D = (function () {
     const rawT = Math.max(0, Math.min(1, obj.openT || 0));
     const t = S3D.smooth(rawT); // eased ends, like the old renderer
     const sc = S3D_ENGINE_SCALE[obj.kind];
-    const scale = size * Math.exp(Math.log(sc[0]) * (1 - t) + Math.log(sc[1]) * t);
+    let scale = size * Math.exp(Math.log(sc[0]) * (1 - t) + Math.log(sc[1]) * t);
+    let dims = S3D_ENGINE_DIMS[obj.kind];
+    if (obj.dimsCm) {
+      // v6.1 manual dimensions: exact proportions from typed cm,
+      // auto-fit so the drawing keeps its usual on-board size.
+      const ed = VOL.engineDims(obj);
+      if (ed && ed.extent > 0) {
+        dims = ed.dims;
+        scale *= (VOL.OLD_EXTENT[obj.kind] || 1) / ed.extent;
+      }
+    }
     return {
       engineKind: S3D_ENGINE_KIND[obj.kind],
-      dims: S3D_ENGINE_DIMS[obj.kind],
+      dims: dims,
       // Board netIndex is 0-based, engine is 1-based.
       netIndex: (((obj.netIndex || 0) % 11) + 11) % 11 + 1,
       t: t,
@@ -8842,7 +9267,8 @@ const GeoSolids3D = (function () {
     const spec = s3dEngineSpec(obj);
     if (!spec) return { x: 0, y: 0 };
     const key = [obj.kind, spec.size, spec.rawT, spec.netIndex,
-      obj.azimuth || 0, obj.elevation || 0].join('|');
+      obj.azimuth || 0, obj.elevation || 0,
+      JSON.stringify(obj.dimsCm || {})].join('|');
     if (s3dOffsetCache.key === key) return s3dOffsetCache.off;
     const deltas = [-0.03, -0.02, -0.01, 0, 0.01, 0.02, 0.03];
     const weights = [1, 2, 3, 4, 3, 2, 1];
@@ -8868,7 +9294,8 @@ const GeoSolids3D = (function () {
     const spec = s3dEngineSpec(obj);
     if (!spec) return [];
     const key = [obj.kind, spec.size, spec.rawT, spec.netIndex,
-      obj.azimuth || 0, obj.elevation || 0].join('|');
+      obj.azimuth || 0, obj.elevation || 0,
+      JSON.stringify(obj.dimsCm || {})].join('|');
     if (s3dHitCache.key === key) return s3dHitCache.polys;
     const mesh = GeoSolids3D.buildMesh(spec.engineKind, spec.t, {
       netIndex: spec.netIndex, dims: spec.dims
@@ -8984,6 +9411,401 @@ const GeoSolids3D = (function () {
     });
   }
 
+  // ---------------------------------------------------------
+  // v6.1 VOLUME animations (3D). State rides on the object as
+  // obj.volAnim {mode, t, playing, speed, ckpt} and syncs via
+  // the existing shape3d_update: teacher sends throttled
+  // progress (~150ms); students advance locally from synced t.
+  // Formula is revealed last (t > 0.85); prediction checkpoints
+  // pause once (ckpt = checkpoints already passed).
+  // ---------------------------------------------------------
+  const volAnimClock = new Map();
+  const volAnimSyncAt = new Map();
+
+  function volDuration(mode) {
+    return (mode === 'pour' || mode === 'cubes' || mode === 'same') ? 9000 : 7500;
+  }
+
+  function tickVolumeAnimations() {
+    const now = performance.now();
+    let anyPlaying = false;
+    for (const obj of (board.shapes3d || [])) {
+      const a = obj.volAnim;
+      if (!a || !a.mode || !a.playing) continue;
+      anyPlaying = true;
+      const last = volAnimClock.get(obj.id) || now;
+      volAnimClock.set(obj.id, now);
+      const dt = Math.min(100, now - last);
+      let t = Math.max(0, Math.min(1, (a.t || 0) + dt * (a.speed || 1) / volDuration(a.mode)));
+      // prediction checkpoint: pause once, teacher presses play to reveal
+      const cps = VOL.CHECKPOINTS[a.mode] || [];
+      const passed = a.ckpt || 0;
+      if (passed < cps.length && (a.t || 0) < cps[passed].t && t >= cps[passed].t) {
+        t = cps[passed].t;
+        a.t = t;
+        a.playing = false;
+        a.ckpt = passed + 1;
+        if (isTeacher()) {
+          window.BoardSync.send('shape3d_update', obj);
+          scheduleCloudSave();
+        }
+        refreshShape3dControls();
+        continue;
+      }
+      a.t = t;
+      if (t >= 1) {
+        a.playing = false;
+        if (isTeacher()) {
+          window.BoardSync.send('shape3d_update', obj);
+          scheduleCloudSave();
+        }
+        refreshShape3dControls();
+      } else if (isTeacher() && now - (volAnimSyncAt.get(obj.id) || 0) > 150) {
+        volAnimSyncAt.set(obj.id, now);
+        window.BoardSync.send('shape3d_update', obj);
+      }
+    }
+    return anyPlaying;
+  }
+
+  function volSetAnim(obj, patch) {
+    obj.volAnim = Object.assign({ mode: null, t: 0, playing: false, speed: 1, ckpt: 0 },
+      obj.volAnim || {}, patch);
+    volAnimClock.set(obj.id, performance.now());
+    window.BoardSync.send('shape3d_update', obj);
+    scheduleCloudSave();
+    refreshShape3dControls();
+    requestRender();
+  }
+
+  function volLabel(text, x, y, size, color) {
+    ctx.save();
+    ctx.font = '700 ' + (size || 15) + 'px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color || (currentTheme === 'dark' ? '#f1f5f9' : '#0f172a');
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  // Isometric unit cube at grid (i,j,k), cell = px per cube edge.
+  // Origin = front-bottom-left corner area; depth goes up-right.
+  function volIsoCube(ox, oy, cell, i, j, k, fill) {
+    const dx = cell * 0.45, dy = -cell * 0.26;
+    const x = ox + i * cell + j * dx;
+    const y = oy - k * cell + j * dy;
+    const top = [[x, y - cell], [x + cell, y - cell], [x + cell + dx, y - cell + dy], [x + dx, y - cell + dy]];
+    const front = [[x, y], [x + cell, y], [x + cell, y - cell], [x, y - cell]];
+    const side = [[x + cell, y], [x + cell + dx, y + dy], [x + cell + dx, y - cell + dy], [x + cell, y - cell]];
+    const faces = [[front, fill], [side, shadeVol(fill, -28)], [top, shadeVol(fill, 34)]];
+    for (const [pts, col] of faces) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let n = 1; n < 4; n++) ctx.lineTo(pts[n][0], pts[n][1]);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15,23,42,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  }
+  function shadeVol(hex, amt) {
+    const n = parseInt(hex.slice(1), 16);
+    const cl = (v) => Math.max(0, Math.min(255, v));
+    const r = cl((n >> 16) + amt), g = cl(((n >> 8) & 255) + amt), b = cl((n & 255) + amt);
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+  // Draw a filled cuboid of unit cubes, `shown` cubes in layer order.
+  function volCubeBlock(ox, oy, cell, L, B, H, shown, colors) {
+    let count = 0;
+    for (let k = 0; k < H; k++) {
+      for (let j = B - 1; j >= 0; j--) {
+        for (let i = 0; i < L; i++) {
+          if (count >= shown) return;
+          volIsoCube(ox, oy, cell, i, j, k, colors[k % colors.length]);
+          count++;
+        }
+      }
+    }
+  }
+  function volCylinder(cx, baseY, rPx, hPx, fillFrac, label) {
+    const ry = rPx * 0.32;
+    ctx.save();
+    // body
+    ctx.beginPath();
+    ctx.moveTo(cx - rPx, baseY - hPx);
+    ctx.lineTo(cx - rPx, baseY);
+    ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
+    ctx.lineTo(cx + rPx, baseY - hPx);
+    ctx.ellipse(cx, baseY - hPx, rPx, ry, 0, 0, Math.PI, false);
+    ctx.closePath();
+    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(148,163,184,0.18)' : 'rgba(148,163,184,0.22)';
+    ctx.fill();
+    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    if (fillFrac > 0) {
+      const fh = hPx * Math.min(1, fillFrac);
+      ctx.beginPath();
+      ctx.moveTo(cx - rPx, baseY - fh);
+      ctx.lineTo(cx - rPx, baseY);
+      ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
+      ctx.lineTo(cx + rPx, baseY - fh);
+      ctx.ellipse(cx, baseY - fh, rPx, ry, 0, 0, Math.PI, false);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(37,99,235,0.55)';
+      ctx.fill();
+      ctx.strokeStyle = '#2563eb';
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.ellipse(cx, baseY - hPx, rPx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+    ctx.stroke();
+    ctx.restore();
+    if (label) volLabel(label, cx, baseY + 22, 14);
+  }
+  function volCone(cx, baseY, rPx, hPx, fillFrac, label) {
+    const ry = rPx * 0.32;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx, baseY - hPx);
+    ctx.lineTo(cx - rPx, baseY);
+    ctx.ellipse(cx, baseY, rPx, ry, 0, Math.PI, 0, true);
+    ctx.closePath();
+    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(148,163,184,0.18)' : 'rgba(148,163,184,0.22)';
+    ctx.fill();
+    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    if (fillFrac > 0) {
+      // water in a cone (apex up here is the solid; fill from base):
+      // level height fraction f -> filled cone-from-base frustum approx
+      const fh = hPx * Math.min(1, fillFrac);
+      const fr = rPx * (1 - fh / hPx * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(cx - rPx, baseY);
+      ctx.lineTo(cx - fr, baseY - fh);
+      ctx.lineTo(cx + fr, baseY - fh);
+      ctx.lineTo(cx + rPx, baseY);
+      ctx.ellipse(cx, baseY, rPx, ry, 0, 0, Math.PI, false);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(37,99,235,0.55)';
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.ellipse(cx, baseY, rPx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+    ctx.stroke();
+    ctx.restore();
+    if (label) volLabel(label, cx, baseY + 22, 14);
+  }
+
+  // Main volume scene, drawn in board coords centred on the object.
+  function drawVolumeScene(obj) {
+    const a = obj.volAnim;
+    if (!a || !a.mode) return;
+    const t = Math.max(0, Math.min(1, a.t || 0));
+    const d = VOL.dimsCm(obj);
+    const size = obj.size || 150;
+    const W = Math.max(430, size * 3.1), H = Math.max(320, size * 2.35);
+    const cx = obj.x, top = obj.y - H / 2, baseY = obj.y + H / 2 - 78;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(cx - W / 2, top, W, H, 16);
+    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.94)' : 'rgba(255,255,255,0.96)';
+    ctx.fill();
+    ctx.strokeStyle = '#7c3aed';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    const modeLabel = ((VOL.MODES[obj.kind] || []).find((m) => m[0] === a.mode) || [a.mode, a.mode])[1];
+    volLabel('Volume — ' + modeLabel, cx, top + 24, 17, '#7c3aed');
+    const ease = t * t * (3 - 2 * t);
+    const colors = ['#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed'];
+    let caption = '';
+
+    if (a.mode === 'cubes') {
+      const c = VOL.unitCubeCounts(obj);
+      const cell = Math.min(44, (W * 0.62) / (c.l + c.b * 0.45), (H * 0.55) / (c.h + c.b * 0.26));
+      const ox = cx - (c.l + c.b * 0.45) * cell / 2;
+      const shown = Math.floor(t * c.total + 1e-9);
+      volCubeBlock(ox, baseY, cell, c.l, c.b, c.h, shown, colors);
+      const layers = Math.min(c.h, Math.floor(shown / c.perLayer));
+      caption = shown + ' / ' + c.total + ' unit cubes · one layer = ' + c.l + ' × ' + c.b +
+        ' = ' + c.perLayer + ' · layers done: ' + layers + ' of ' + c.h +
+        (c.exact ? '' : ' (picture rounded to whole cubes)');
+    } else if (a.mode === 'slices') {
+      const n = 10;
+      const shownSlices = Math.max(0, Math.min(n, Math.floor(t * n + 1e-9)));
+      if (obj.kind === 'triPrism') {
+        const triH = d.a * Math.sqrt(3) / 2;
+        const cellW = Math.min(34, W * 0.55 / n);
+        const triPx = Math.min(150, H * 0.42);
+        const x0 = cx - n * cellW / 2;
+        for (let i = 0; i < shownSlices; i++) {
+          const x = x0 + i * cellW;
+          ctx.beginPath();
+          ctx.moveTo(x, baseY); ctx.lineTo(x + triPx * 0.72, baseY);
+          ctx.lineTo(x + triPx * 0.36, baseY - triPx);
+          ctx.closePath();
+          ctx.fillStyle = colors[i % colors.length] + '88';
+          ctx.fill();
+          ctx.strokeStyle = colors[i % colors.length];
+          ctx.lineWidth = 1.6; ctx.stroke();
+        }
+        caption = shownSlices + ' / ' + n + ' triangular slices · base area = √3/4 × ' +
+          VOL.fmt(d.a) + '² = ' + VOL.fmt(Math.sqrt(3) / 4 * d.a * d.a) +
+          ' cm² · length ' + VOL.fmt(d.l) + ' cm (triangle height ' + VOL.fmt(triH) + ' cm)';
+      } else {
+        const rPx = Math.min(95, W * 0.2), hPx = Math.min(210, H * 0.58);
+        const sliceH = hPx / n;
+        for (let i = 0; i < shownSlices; i++) {
+          volCylinder(cx, baseY - i * sliceH, rPx, sliceH, 0, null);
+          ctx.save();
+          ctx.beginPath();
+          ctx.ellipse(cx, baseY - (i + 1) * sliceH, rPx, rPx * 0.32, 0, 0, Math.PI * 2);
+          ctx.fillStyle = colors[i % colors.length] + '66';
+          ctx.fill();
+          ctx.restore();
+        }
+        caption = shownSlices + ' / ' + n + ' circular slices · base area = πr² = π × ' +
+          VOL.fmt(d.r) + '² = ' + VOL.fmt(Math.PI * d.r * d.r) +
+          ' cm² · height ' + VOL.fmt(d.h) + ' cm';
+      }
+    } else if (a.mode === 'pour') {
+      const rPx = Math.min(82, W * 0.18), hPx = Math.min(200, H * 0.55);
+      const poursFloat = t * 3;
+      const fullPours = Math.floor(poursFloat + 1e-9);
+      const frac = poursFloat - fullPours;
+      const cylFill = VOL.pourFraction(fullPours + frac);
+      const coneFill = t >= 1 ? 0 : 1 - frac;
+      volCone(cx - W * 0.24, baseY, rPx, hPx, coneFill,
+        'cone r=' + VOL.fmt(d.r) + ' h=' + VOL.fmt(d.h));
+      volCylinder(cx + W * 0.24, baseY, rPx, hPx, cylFill,
+        'cylinder same r, same h');
+      if (frac > 0.03 && frac < 0.97 && t < 1) {
+        ctx.save();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.moveTo(cx - W * 0.24 + rPx * 0.5, baseY - hPx * 0.72);
+        ctx.quadraticCurveTo(cx, baseY - hPx * 1.08, cx + W * 0.24, baseY - hPx * (0.25 + cylFill * 0.7));
+        ctx.stroke();
+        ctx.restore();
+      }
+      caption = 'pours: ' + Math.min(3, fullPours + (frac > 0 ? 1 : 0)) + ' of 3 · cylinder ' +
+        Math.round(cylFill * 100) + '% full (each cone = ⅓ of cylinder)';
+    } else if (a.mode === 'sphereCyl' || a.mode === 'hemiCyl') {
+      const isSphere = a.mode === 'sphereCyl';
+      const rPx = Math.min(88, W * 0.19);
+      const cylH = isSphere ? 2 * rPx : rPx;
+      const fill = ease * VOL.sphereCylinderRatio();
+      volCylinder(cx + W * 0.23, baseY, rPx, cylH, fill,
+        isSphere ? 'cylinder r, h = 2r' : 'cylinder r, h = r');
+      // solid on the left
+      ctx.save();
+      ctx.beginPath();
+      if (isSphere) ctx.arc(cx - W * 0.23, baseY - rPx, rPx, 0, Math.PI * 2);
+      else ctx.arc(cx - W * 0.23, baseY, rPx, Math.PI, 0);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(124,58,237,0.45)';
+      ctx.fill();
+      ctx.strokeStyle = '#7c3aed';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(cx - W * 0.23, isSphere ? baseY - rPx : baseY, rPx, rPx * 0.32, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      volLabel((isSphere ? 'sphere' : 'hemisphere') + ' r=' + VOL.fmt(d.r),
+        cx - W * 0.23, baseY + 22, 14);
+      caption = (isSphere ? 'sphere' : 'hemisphere') + ' fills ' +
+        Math.round(fill * 100) + '% of its cylinder → exactly ⅔';
+    } else if (a.mode === 'water') {
+      // same water in narrow vs wide container
+      const fillT = Math.min(1, t * 1.6);
+      const wideT = Math.max(0, Math.min(1, (t - 0.45) / 0.55));
+      if (obj.kind === 'cylinder') {
+        volCylinder(cx - W * 0.24, baseY, 58, 190, fillT * 0.8, 'narrow base');
+        volCylinder(cx + W * 0.24, baseY, 96, 190, wideT * 0.8 * Math.pow(58 / 96, 2), 'wide base — same water');
+      } else {
+        const drawTank = (tx, tw, frac, label) => {
+          const th = 190;
+          ctx.save();
+          ctx.strokeStyle = currentTheme === 'dark' ? '#e2e8f0' : '#334155';
+          ctx.lineWidth = 2.4;
+          ctx.strokeRect(tx - tw / 2, baseY - th, tw, th);
+          ctx.fillStyle = 'rgba(37,99,235,0.55)';
+          const fh = th * Math.min(1, frac);
+          ctx.fillRect(tx - tw / 2 + 2, baseY - fh, tw - 4, fh - 2);
+          ctx.restore();
+          volLabel(label, tx, baseY + 22, 14);
+        };
+        drawTank(cx - W * 0.24, 105, fillT * 0.8, 'narrow base');
+        drawTank(cx + W * 0.24, 185, wideT * 0.8 * 105 / 185, 'wide base — same water');
+      }
+      caption = 'equal water → level rises less in the wider base · volume = base area × height';
+    } else if (a.mode === 'same') {
+      const cuboids = VOL.sameVolumeCuboids();
+      const cell = Math.min(30, W * 0.26 / 8.6);
+      cuboids.forEach((cb, idx) => {
+        const shown = Math.max(0, Math.min(24, Math.floor((t * 3 - idx) * 24 + 1e-9)));
+        const ox = cx - W / 2 + 34 + idx * (W / 3);
+        volCubeBlock(ox, baseY, cell, cb.l, cb.b, cb.h, shown, [colors[idx]]);
+        volLabel(cb.l + ' × ' + cb.b + ' × ' + cb.h + ' = ' + shown + ' cubes',
+          ox + cb.l * cell / 2, baseY + 22, 13.5);
+      });
+      caption = 'three different shapes — count the cubes in each';
+    } else if (a.mode === 'scaling') {
+      const steps = VOL.scalingSteps();
+      const stage = Math.min(2, Math.floor(t * 3));
+      const cellBase = Math.min(34, W * 0.2 / 3.6);
+      steps.forEach((st, idx) => {
+        const ox = cx - W / 2 + 44 + idx * (W / 3);
+        const shown = idx < stage ? st.volume : (idx === stage ? Math.floor(((t * 3) - stage) * st.volume + 1e-9) : 0);
+        volCubeBlock(ox, baseY, cellBase, st.side, st.side, st.side, shown, [colors[idx]]);
+        volLabel('side ' + st.side + ' → ' + st.volume + ' cubes',
+          ox + st.side * cellBase / 2, baseY + 22, 13.5);
+      });
+      caption = 'side ×2 → volume ×8 · side ×3 → volume ×27';
+    }
+
+    // prediction question while paused at a checkpoint
+    const cps = VOL.CHECKPOINTS[a.mode] || [];
+    const atCp = !a.playing && cps.some((cp) => Math.abs(t - cp.t) < 0.001);
+    if (atCp) {
+      const cp = cps.find((c) => Math.abs(t - c.t) < 0.001);
+      volLabel('🤔 ' + cp.q, cx, top + 52, 15.5, '#d97706');
+    }
+    if (caption) volLabel(caption, cx, baseY + 48, 14);
+    // formula revealed last
+    if (t > 0.85) {
+      const f = VOL.volumeFormula(obj);
+      const text = 'Volume = ' + f.symbolic + ' = ' + f.numeric + ' = ' +
+        VOL.fmt(f.total) + ' cm³ · Surface area = ' + VOL.fmt(VOL.surfaceAreaCm2(obj)) + ' cm²';
+      ctx.save();
+      ctx.font = '700 16px Inter, sans-serif';
+      const tw = ctx.measureText(text).width;
+      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(30,41,59,0.97)' : 'rgba(255,255,255,0.97)';
+      ctx.strokeStyle = '#7c3aed';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cx - tw / 2 - 14, top + H - 44, tw + 28, 34, 10);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = currentTheme === 'dark' ? '#f1f5f9' : '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, cx, top + H - 26);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawShape3d(obj) {
     if (!obj || !obj.kind) return;
     ctx.save();
@@ -8991,6 +9813,7 @@ const GeoSolids3D = (function () {
     ctx.lineJoin = 'round';
     drawShape3dEngine(ctx, obj, null, viewport.zoom);
     ctx.restore();
+    drawVolumeScene(obj); // v6.1: volume lab overlay (synced state)
   }
 
   // ---- Creation / duplication ----
@@ -9031,7 +9854,9 @@ const GeoSolids3D = (function () {
       id: uid('s3d'), kind: kind,
       x: Math.round(deployX), y: Math.round(deployY),
       size: 150, azimuth: -0.58, elevation: 0, openT: 0, netIndex: 0,
-      faceColors: {}, rotation: 0
+      faceColors: {}, rotation: 0,
+      dimsCm: Object.assign({}, VOL.DEFAULT_CM[kind] || {}),
+      volAnim: { mode: null, t: 0, playing: false, speed: 1, ckpt: 0 }
     };
     board.shapes3d = board.shapes3d || [];
     board.shapes3d.push(obj);
@@ -9116,6 +9941,32 @@ const GeoSolids3D = (function () {
       (sel.noFill ? '2px solid #2563eb;background:#2563eb;color:#ffffff' : '2px solid #94a3b8;background:transparent;color:inherit') +
       ';">' + (sel.noFill ? '✓ Lines only' : 'Lines only') + '</button>';
     if (isBox) html += '<button type="button" id="s3dNetBtn" style="cursor:pointer;">Net</button>';
+    // v6.1 manual dimensions (cm) + volume animation controls.
+    const dimVals3d = VOL.fieldValues(sel);
+    html += '<span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+      (VOL.DIM_FIELDS[sel.kind] || []).map((f) =>
+        '<label style="display:flex;align-items:center;gap:3px;white-space:nowrap;">' + f[1] +
+        ' <input type="number" min="0.5" max="60" step="0.5" data-s3d-dim="' + f[0] +
+        '" value="' + VOL.fmt(dimVals3d[f[0]]) +
+        '" style="width:56px;padding:2px 4px;border-radius:6px;border:1.5px solid #94a3b8;font-weight:700;">cm</label>'
+      ).join('') + '</span>';
+    const volA = sel.volAnim || { mode: null, t: 0, playing: false, speed: 1 };
+    const volModes = VOL.MODES[sel.kind] || [];
+    const curMode = volModes.some((m) => m[0] === volA.mode) ? volA.mode : (volModes[0] || [])[0];
+    html += '<span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">' +
+      '<select id="s3dVolMode" title="Volume demo" style="padding:3px;border-radius:6px;font-weight:700;">' +
+      volModes.map((m) => '<option value="' + m[0] + '"' +
+        (m[0] === curMode ? ' selected' : '') + '>' + m[1] + '</option>').join('') +
+      '</select>' +
+      '<button type="button" id="s3dVolBtn" title="Animate volume — formula revealed last" style="cursor:pointer;padding:3px 9px;border-radius:999px;font-weight:700;border:' +
+      (volA.mode ? '2px solid #7c3aed;background:#7c3aed;color:#ffffff' : '2px solid #94a3b8;background:transparent;color:inherit') +
+      ';">' + (volA.playing ? '⏸ Volume' : '▶ Volume') + '</button>' +
+      '<button type="button" id="s3dVolStep" style="cursor:pointer;">Step ▸</button>' +
+      '<button type="button" id="s3dVolSpeed" style="cursor:pointer;">Speed ×' + (volA.speed || 1) + '</button>' +
+      '<span id="s3dVolProgress" style="font-weight:700;">' +
+      Math.round(Math.max(0, Math.min(1, volA.t || 0)) * 100) + '%</span>' +
+      '<span style="font-weight:700;white-space:nowrap;">V = ' + VOL.fmt(VOL.volumeCm3(sel)) +
+      ' cm³ · SA = ' + VOL.fmt(VOL.surfaceAreaCm2(sel)) + ' cm²</span></span>';
     html += '<button type="button" id="s3dCloneBtn" style="cursor:pointer;">Clone</button>';
     html += '<button type="button" id="s3dDeleteBtn" style="cursor:pointer;">Delete</button>';
     el.innerHTML = html;
@@ -9172,6 +10023,50 @@ const GeoSolids3D = (function () {
       if (s3dNetPickerEl) closeShape3dNetPicker();
       else openShape3dNetPicker(sel);
     });
+    el.querySelectorAll('[data-s3d-dim]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const field = input.getAttribute('data-s3d-dim');
+        const res = VOL.applyDimCm(sel, field, Number(input.value));
+        if (!res) {
+          showToast('That size is not possible for this solid — check the value');
+          refreshShape3dControls();
+          return;
+        }
+        pushHistory();
+        sel.dimsCm = res;
+        window.BoardSync.send('shape3d_update', sel);
+        scheduleCloudSave();
+        refreshShape3dControls();
+        requestRender();
+      });
+      input.addEventListener('keydown', (e) => { e.stopPropagation(); });
+    });
+    const volBtn = el.querySelector('#s3dVolBtn');
+    if (volBtn) volBtn.addEventListener('click', () => {
+      const mode = el.querySelector('#s3dVolMode').value;
+      const a = sel.volAnim || {};
+      if (a.mode === mode && a.playing) volSetAnim(sel, { playing: false });
+      else if (a.mode === mode && a.t > 0 && a.t < 1) volSetAnim(sel, { playing: true });
+      else volSetAnim(sel, { mode: mode, t: 0, playing: true, ckpt: 0 });
+    });
+    const volModeSel = el.querySelector('#s3dVolMode');
+    if (volModeSel) volModeSel.addEventListener('change', () => {
+      volSetAnim(sel, { mode: volModeSel.value, t: 0, playing: false, ckpt: 0 });
+    });
+    const volStep = el.querySelector('#s3dVolStep');
+    if (volStep) volStep.addEventListener('click', () => {
+      const a = sel.volAnim || {};
+      const mode = a.mode || el.querySelector('#s3dVolMode').value;
+      volSetAnim(sel, { mode: mode, playing: false,
+        t: Math.max(0, Math.min(1, (a.mode === mode ? a.t || 0 : 0) + 0.1)),
+        ckpt: a.mode === mode ? (a.ckpt || 0) : 0 });
+    });
+    const volSpeed = el.querySelector('#s3dVolSpeed');
+    if (volSpeed) volSpeed.addEventListener('click', () => {
+      const speeds = [0.5, 1, 2];
+      const cur = (sel.volAnim && sel.volAnim.speed) || 1;
+      volSetAnim(sel, { speed: speeds[(speeds.indexOf(cur) + 1) % speeds.length] });
+    });
     const cloneBtn = el.querySelector('#s3dCloneBtn');
     if (cloneBtn) cloneBtn.addEventListener('click', () => cloneShape3d(sel));
     const delBtn = el.querySelector('#s3dDeleteBtn');
@@ -9189,10 +10084,22 @@ const GeoSolids3D = (function () {
     const el = ensureShape3dControls();
     // Rebuild only when the shape or the armed fill colour changed — never
     // on every render, or the slider would lose focus mid-drag.
-    if (s3dControlsForId !== sel.id || s3dControlsForFill !== s3dFillColor) {
+    const volKey = JSON.stringify([sel.volAnim && sel.volAnim.mode,
+      sel.volAnim && sel.volAnim.playing, sel.volAnim && sel.volAnim.speed,
+      sel.dimsCm || {}, sel.noFill || false]);
+    const typing3d = el.contains(document.activeElement) &&
+      (document.activeElement.tagName === 'INPUT' ||
+       document.activeElement.tagName === 'SELECT');
+    if ((s3dControlsForId !== sel.id || s3dControlsForFill !== s3dFillColor ||
+        s3dControlsForVol !== volKey) && !typing3d) {
       refreshShape3dControls();
       s3dControlsForId = sel.id;
       s3dControlsForFill = s3dFillColor;
+      s3dControlsForVol = volKey;
+    }
+    const volProg = el.querySelector('#s3dVolProgress');
+    if (volProg && sel.volAnim) {
+      volProg.textContent = Math.round(Math.max(0, Math.min(1, sel.volAnim.t || 0)) * 100) + '%';
     }
     // Keep the slider in sync if the value changed elsewhere (and the user
     // is not dragging it right now).

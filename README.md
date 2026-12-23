@@ -1,4 +1,31 @@
-# Geo Board — Geometry Whiteboard v6.0
+# Geo Board — Geometry Whiteboard v6.1
+
+## v6.1 — what is new (Rahul's list, 2026-12-23 evening)
+
+- **Manual dimensions + drag, both (2D and 3D).** Select a shape and
+  type exact centimetres in its toolbar — length/breadth, side,
+  top/bottom/height/leg, base/height/side, diagonals, radius/diameter
+  (2D); side, l/b/h, triangle side/length/height, radius/diameter/
+  height/slant height (3D). The shape resizes to exactly those numbers;
+  labels, perimeter/area (2D) and volume/surface area (3D) update and
+  sync to students. Dragging handles / Size −/+ still work as before.
+  Impossible values (e.g. leg shorter than height) are refused with a
+  message. New 3D solids start at whole-number sizes (cube 5, cuboid
+  6×3×4, cylinder r3 h7, cone r3 h4, sphere/hemisphere r3).
+- **Volume animations (3D).** Pick a demo in the solid's toolbar, press
+  ▶ Volume: unit-cube layers with counter (cube/cuboid), slice stacking
+  base area × height (cylinder/triangular prism), cone pours into a
+  same-r same-h cylinder ×3, sphere/hemisphere inside its matching
+  cylinder (exactly ⅔), water filling (same water, wider base = lower
+  level), same volume different shapes (24 cubes, three cuboids), and
+  the scaling machine (side ×2 → volume ×8). Play/pause, Step, Speed
+  ×0.5/×1/×2; a 🤔 prediction question pauses the animation once —
+  press play again to reveal. Formula appears last. Students see the
+  same progress live; no new sync message types.
+- **Perimeter unroll (2D).** New ▶ Unroll button beside ▶ Perimeter:
+  the boundary peels off side by side and straightens into one line
+  below the shape, each piece keeping its side colour and length
+  label, total length marked at the ends.
 
 ## v6.0 — what is new (Rahul's list, 2026-12-23 morning)
 
