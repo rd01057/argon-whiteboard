@@ -2902,7 +2902,6 @@
         '" value="' + GEO2D.fmt(dimVals[f[0]]) +
         '" style="width:56px;padding:2px 4px;border-radius:6px;border:1.5px solid #94a3b8;font-weight:700;">cm</label>'
       ).join('') + '</span>';
-    html += '<button type="button" id="geo2dCloneBtn" style="cursor:pointer;">Clone</button>';
     html += '<button type="button" id="geo2dDeleteBtn" style="cursor:pointer;">Delete</button>';
     el.innerHTML = html;
     el.style.display = 'flex';
@@ -2986,7 +2985,6 @@
     };
     el.querySelector('#geo2dSizeMinus').addEventListener('click', () => sizeStep(0.85));
     el.querySelector('#geo2dSizePlus').addEventListener('click', () => sizeStep(1.18));
-    el.querySelector('#geo2dCloneBtn').addEventListener('click', () => duplicateSelectedObjects());
     el.querySelector('#geo2dDeleteBtn').addEventListener('click', () => deleteSelectedObject());
   }
 
@@ -7371,6 +7369,73 @@
     }
     // Sphere/hemisphere displaced fill: exactly 2/3 at action end.
     function sphereFill(t) { return (2 / 3) * ease01(actionT(t) / 0.8); }
+    // v6.5 unit cubes ONE BY ONE (Rahul's Count-the-cubes video):
+    // cubes appear sequentially row -> layer -> layers, each layer
+    // its own colour. This is NOT the water fill (that stays a
+    // separate mode). Sequence state at board t: `placed` whole
+    // cubes already landed, `current` index of the cube now
+    // dropping in (or -1), `currentT` its 0..1 drop progress.
+    // Placed count only ever changes by one cube at a time.
+    var LAYER_COLORS = ['#d95f33', '#2e8b6e', '#2456a6', '#7c3aed',
+      '#db2777', '#0e7490', '#b45309', '#4d7c0f'];
+    function layerColor(k) {
+      return LAYER_COLORS[((k % LAYER_COLORS.length) + LAYER_COLORS.length) %
+        LAYER_COLORS.length];
+    }
+    function unitCubeSequence(plan, t) {
+      var at = actionT(t);
+      var total = Math.max(1, plan.total);
+      var floatPlaced = at * total;
+      var placed = Math.min(total, Math.floor(floatPlaced + 1e-9));
+      var current = placed < total ? placed : -1;
+      var currentT = current >= 0 ? Math.max(0, Math.min(1, floatPlaced - placed)) : 1;
+      // At the very start show the first cube dropping in.
+      if (at <= 0) { placed = 0; current = 0; currentT = 0; }
+      if (at >= 1) { placed = total; current = -1; currentT = 1; }
+      var shown = placed + (current >= 0 && currentT > 0 ? 1 : 0);
+      return { placed: placed, current: current, currentT: currentT,
+        shown: shown, total: total,
+        layer: layerForPlaced(Math.max(shown, 1), plan.perLayer, plan.nz) };
+    }
+    // Position (i along length, j depth, k layer) of cube `index`
+    // in row -> layer order, with its exact cm size (partial cuts
+    // on fractional edges stay honest).
+    function unitCubeAt(plan, index) {
+      var k = Math.floor(index / plan.perLayer);
+      var rem = index % plan.perLayer;
+      var j = Math.floor(rem / plan.nx);
+      var i = rem % plan.nx;
+      return { i: i, j: j, k: k,
+        dx: Math.min(plan.unit, plan.l - i * plan.unit),
+        dy: Math.min(plan.unit, plan.b - j * plan.unit),
+        dz: Math.min(plan.unit, plan.h - k * plan.unit) };
+    }
+    // v6.5 cone-net proportion fix: typed cm dims must be
+    // NORMALISED to the engine's old extent before drawing. The
+    // engine perspective (fov 8.5 geometry units) was tuned for
+    // ~1-unit solids; feeding raw cm (cone net ~12 units tall)
+    // blew up whichever part rotated nearest the camera — the
+    // base circle looked far too big beside the sector (Rahul's
+    // photo, r=3 slant=5). Proportions are unchanged (uniform
+    // scale); only the perspective distortion goes away.
+    function normalizedEngineDims(obj) {
+      var ed = engineDims(obj);
+      if (!ed || !(ed.extent > 0)) return null;
+      var f = (OLD_EXTENT[obj.kind] || 1) / ed.extent;
+      var dims = {};
+      for (var k in ed.dims) dims[k] = ed.dims[k] * f;
+      return { dims: dims, extent: ed.extent, factor: f };
+    }
+    // Exact cone-net geometry for typed r/h: sector radius =
+    // slant, sector angle = 360r/slant, arc length = 2*pi*r =
+    // base circumference, base radius = r.
+    function coneNetGeometry(r, h) {
+      var slant = Math.hypot(r, h);
+      return { r: r, h: h, slant: slant,
+        sectorRadius: slant, sectorAngleDeg: 360 * r / slant,
+        arcLength: 2 * Math.PI * r, baseRadius: r,
+        baseDiameter: 2 * r, baseCircumference: 2 * Math.PI * r };
+    }
     // v6.4 clean fill (Rahul's video reference): one big outline,
     // smooth blue fill rising layer by layer, minimal text.
     // Fill fraction of the solid's volume at board t (eased,
@@ -7441,6 +7506,10 @@
       blocksPlacedVolume: blocksPlacedVolume, slicePlan: slicePlan,
       pourState: pourState, sphereFill: sphereFill, waterLevels: waterLevels,
       cleanFill: cleanFill, filledVolumeCm3: filledVolumeCm3,
+      LAYER_COLORS: LAYER_COLORS, layerColor: layerColor,
+      unitCubeSequence: unitCubeSequence, unitCubeAt: unitCubeAt,
+      normalizedEngineDims: normalizedEngineDims,
+      coneNetGeometry: coneNetGeometry,
       sphereCapHeightFrac: sphereCapHeightFrac,
       hemiCapHeightFrac: hemiCapHeightFrac,
       engineDims: engineDims, OLD_EXTENT: OLD_EXTENT
@@ -9552,13 +9621,14 @@ const GeoSolids3D = (function () {
     let scale = size * Math.exp(Math.log(sc[0]) * (1 - t) + Math.log(sc[1]) * t);
     let dims = S3D_ENGINE_DIMS[obj.kind];
     if (obj.dimsCm) {
-      // v6.1 manual dimensions: exact proportions from typed cm,
-      // auto-fit so the drawing keeps its usual on-board size.
-      const ed = VOL.engineDims(obj);
-      if (ed && ed.extent > 0) {
-        dims = ed.dims;
-        scale *= (VOL.OLD_EXTENT[obj.kind] || 1) / ed.extent;
-      }
+      // v6.1 manual dimensions: exact proportions from typed cm.
+      // v6.5: dims are NORMALISED to the engine's old extent and
+      // the px scale is left alone — same on-board size and same
+      // proportions, but the engine perspective (fov 8.5) no
+      // longer distorts cm-sized nets (cone base circle looked
+      // too big beside its sector when rotated toward camera).
+      const nd = VOL.normalizedEngineDims(obj);
+      if (nd) dims = nd.dims;
     }
     return {
       engineKind: S3D_ENGINE_KIND[obj.kind],
@@ -10301,6 +10371,48 @@ const GeoSolids3D = (function () {
       for (const e of edges) seg(e[0], e[1], outline, 1.4);
     };
 
+    // ---- v6.5 unit cubes ONE BY ONE (Count-the-cubes video) ----
+    // Actual cubes appear sequentially: 1 cube -> a row -> a
+    // layer -> layers stack, each layer a different colour,
+    // white edges, soft shadow, nothing else. NOT a blue fill;
+    // water filling is the separate mode below (drawIsoBox).
+    const drawUnitCubes = (bd, plan, seq) => {
+      const depthX = 0.42, depthY = -0.24;
+      const unit = Math.min((W * 0.58) / (bd.l + bd.b * depthX),
+        shapeH / (bd.h + bd.b * Math.abs(depthY) + plan.unit * 0.8));
+      const ox = cx - (bd.l + bd.b * depthX) * unit / 2;
+      const oy = shapeBase;
+      const P = (i, j, k) => [ox + (i + j * depthX) * unit,
+        oy + (j * depthY - k) * unit];
+      shadow(cx, oy + 14, (bd.l + bd.b * depthX) * unit * 0.42);
+      const cubes = [];
+      for (let idx = 0; idx < seq.shown; idx++) {
+        const c = VOL.unitCubeAt(plan, idx);
+        c.idx = idx;
+        c.lift = (idx === seq.current)
+          ? (1 - VOL.ease01(seq.currentT)) * c.dz * 0.85 : 0;
+        cubes.push(c);
+      }
+      // Painter order: bottom layer first, back rows before front
+      // rows, so front cubes correctly overlap the ones behind.
+      cubes.sort((a2, b2) => (a2.k - b2.k) || (b2.j - a2.j) || (a2.i - b2.i));
+      for (const c of cubes) {
+        const x = c.i * plan.unit, y = c.j * plan.unit;
+        const z = c.k * plan.unit + c.lift;
+        const col = VOL.layerColor(c.k);
+        const edge = 'rgba(255,255,255,0.9)';
+        poly([P(x, y, z), P(x + c.dx, y, z),
+          P(x + c.dx, y, z + c.dz), P(x, y, z + c.dz)],
+          shadeVol(col, -18), edge, 1.2); // front
+        poly([P(x + c.dx, y, z), P(x + c.dx, y + c.dy, z),
+          P(x + c.dx, y + c.dy, z + c.dz), P(x + c.dx, y, z + c.dz)],
+          shadeVol(col, -42), edge, 1.2); // side
+        poly([P(x, y, z + c.dz), P(x + c.dx, y, z + c.dz),
+          P(x + c.dx, y + c.dy, z + c.dz), P(x, y + c.dy, z + c.dz)],
+          shadeVol(col, 26), edge, 1.2); // top
+      }
+    };
+
     // ---- clean cylinder outline + blue fill ----
     const drawCyl = (ccx, baseY, rPx, hPx, fillFrac, ticks) => {
       const ry = Math.max(6, rPx * 0.30);
@@ -10350,16 +10462,26 @@ const GeoSolids3D = (function () {
     if (obj.kind === 'cube' || obj.kind === 'cuboid' ||
         obj.kind === 'rectPrism' || obj.kind === 'squarePrism') {
       const bd = VOL.boxDimsCm(obj);
-      drawIsoBox(bd.l, bd.b, bd.h, isCubes);
       if (isCubes) {
+        // v6.5: real cubes one by one, never the water fill.
         const plan = VOL.blockPlan(obj);
-        const placed = Math.min(plan.total, Math.floor(fill * plan.total + 1e-9));
-        const layer = VOL.layerForPlaced(Math.max(placed, 1), plan.perLayer, plan.nz);
-        counter = placed + (placed === 1 ? ' unit cube' : ' unit cubes');
+        const seq = VOL.unitCubeSequence(plan, t);
+        drawUnitCubes(bd, plan, seq);
+        counter = seq.shown + (seq.shown === 1 ? ' unit cube' : ' unit cubes');
         subLine = '1 row: ' + plan.nx + ' cubes · 1 layer: ' + plan.nx +
           ' × ' + plan.ny + ' = ' + plan.perLayer +
-          (plan.nz > 1 ? ' · layer ' + layer + ' of ' + plan.nz : '');
+          (plan.nz > 1
+            ? ' · ' + plan.nz + ' layers: ' + plan.perLayer + ' × ' +
+              plan.nz + ' = ' + plan.total +
+              ' (layer ' + seq.layer + ' of ' + plan.nz + ')'
+            : '');
+        if (plan.unit > 1) {
+          subLine += ' · each cube ' + plan.unit + ' cm';
+        } else if (!plan.exact || bd.l % 1 || bd.b % 1 || bd.h % 1) {
+          subLine += ' · partial cubes on the fractional edge';
+        }
       } else {
+        drawIsoBox(bd.l, bd.b, bd.h, false);
         counter = VOL.fmt(V * fill) + ' cm³';
       }
       dimsLine = (obj.kind === 'cube' ? 'a cube ' : '') +
@@ -10717,7 +10839,6 @@ const GeoSolids3D = (function () {
       Math.round(Math.max(0, Math.min(1, volA.t || 0)) * 100) + '%</span>' +
       '<span style="font-weight:700;white-space:nowrap;">V = ' + VOL.fmt(VOL.volumeCm3(sel)) +
       ' cm³ · SA = ' + VOL.fmt(VOL.surfaceAreaCm2(sel)) + ' cm²</span></span>';
-    html += '<button type="button" id="s3dCloneBtn" style="cursor:pointer;">Clone</button>';
     html += '<button type="button" id="s3dDeleteBtn" style="cursor:pointer;">Delete</button>';
     el.innerHTML = html;
     el.style.display = 'flex';
@@ -10816,8 +10937,6 @@ const GeoSolids3D = (function () {
       const cur = (sel.volAnim && sel.volAnim.speed) || 1;
       volSetAnim(sel, { speed: speeds[(speeds.indexOf(cur) + 1) % speeds.length] });
     });
-    const cloneBtn = el.querySelector('#s3dCloneBtn');
-    if (cloneBtn) cloneBtn.addEventListener('click', () => cloneShape3d(sel));
     const delBtn = el.querySelector('#s3dDeleteBtn');
     if (delBtn) delBtn.addEventListener('click', () => { deleteSelectedObject(); });
   }

@@ -1,4 +1,21 @@
-# Geo Board — Geometry Whiteboard v6.4
+# Geo Board — Geometry Whiteboard v6.5
+
+## v6.5 — what is new (Rahul's list, 2026-12-23 night)
+
+- **Unit cubes appear one by one**, like Rahul's "Count the cubes"
+  reference video: 1 cube, then a row, then a layer, then layers
+  stack — each layer a different colour, counter "N unit cubes",
+  text "1 row / 1 layer / N layers = total". It is no longer a
+  blue fill; **Water filling stays a separate demo** and is
+  unchanged. Typed dimensions exact, partial cubes on fractional
+  edges, Reroll removes cubes one by one in reverse.
+- **Cone net proportions fixed**: the base circle looked too big
+  beside the curved sector. Typed cm dimensions are now normalised
+  to the 3D engine's extent before drawing, so perspective no
+  longer blows up whichever part rotates toward the camera.
+  Sector radius = slant, angle = 360r/slant (216° for r=3, slant=5),
+  arc = 2πr, base radius = r — exact at 100% open and throughout.
+- **Clone button removed** from every shape toolbar (2D and 3D).
 
 ## v6.4 — what is new (Rahul's video reference, 2026-12-23 night)
 
