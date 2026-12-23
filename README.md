@@ -1,4 +1,24 @@
-# Geo Board — Geometry Whiteboard v6.3
+# Geo Board — Geometry Whiteboard v6.4
+
+## v6.4 — what is new (Rahul's video reference, 2026-12-23 night)
+
+- **Clean volume fill for every solid**, matching Rahul's reference
+  videos: clean panel, ONE big transparent shape in the centre,
+  smooth blue fill rising layer by layer inside it, minimal text —
+  title ("Count the cubes" / "Volume has units"), counter, dimensions,
+  then formula + litre conversion revealed last (10 × 10 × 10 =
+  1000 cm³ = 1 litre of water). Busy realistic demos (wooden blocks,
+  steel tap, bubbles, graduations, rulers) replaced for cube, cuboid,
+  triangular prism, cylinder, cone, sphere and hemisphere. Exact
+  maths and typed dimensions kept; cone still pours exact
+  ⅓ → ⅔ → full into a matching cylinder; sphere/hemisphere still
+  exactly ⅔ of the matching cylinder. Reroll, no prediction pauses,
+  students see the same progress live.
+- **Lasso selects everything under its boundary** — writing strokes,
+  lines, 2D shapes, text, images, frames, instruments and 3D shapes
+  (partially circled items count). Dragging inside the group with the
+  Lasso tool moves everything together; Delete removes the group;
+  both sync to students.
 
 ## v6.3 — what is new (Rahul's list, 2026-12-23 evening)
 

@@ -4060,24 +4060,52 @@
     if (!bounds || !poly || poly.length < 3) return false;
     return pointInPolygon(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2, poly);
   }
+  // v6.4: everything under the boundary — centre inside, OR any
+  // bounds corner inside, OR the loop passing through the bounds
+  // (a loop vertex inside the bounds). Partially circled writing
+  // still counts, as Rahul asked ("select everything under its
+  // boundary").
+  function lassoBoundsHit(bounds, poly) {
+    if (!bounds || !poly || poly.length < 3) return false;
+    if (lassoContainsCentre(bounds, poly)) return true;
+    var corners = [
+      [bounds.x, bounds.y], [bounds.x + bounds.w, bounds.y],
+      [bounds.x, bounds.y + bounds.h],
+      [bounds.x + bounds.w, bounds.y + bounds.h]
+    ];
+    for (var i = 0; i < corners.length; i++) {
+      if (pointInPolygon(corners[i][0], corners[i][1], poly)) return true;
+    }
+    for (var j = 0; j < poly.length; j++) {
+      var q = poly[j];
+      if (q.x >= bounds.x && q.x <= bounds.x + bounds.w &&
+          q.y >= bounds.y && q.y <= bounds.y + bounds.h) return true;
+    }
+    return false;
+  }
   // @lasso-select-end
-  // v5.6: Rahul's rule — the lasso selects ONLY instruments
-  // (compass, ruler, protractor, when visible) and 3D shapes whose
-  // centre falls inside the loop. Writing, freehand drawing, lines,
-  // 2D shapes, text, images and frames are never lasso-selected
-  // (centre dots are strokes, so they are not selected either).
-  // The Select marquee is unchanged and still selects everything.
+  // v6.4: Rahul's rule — the lasso selects EVERYTHING under its
+  // boundary: writing strokes, lines, 2D shapes, text, images,
+  // frames, instruments (when visible) and 3D shapes. Group
+  // move/delete/duplicate ride the marquee multiSelection state
+  // and sync with the existing per-object update/delete messages.
   function collectLassoSelection(poly) {
     const list = [];
     const tryAdd = (category, obj) => {
       if (!obj) return;
-      if (lassoContainsCentre(getObjectBounds(category, obj), poly)) list.push({ category: category, id: obj.id });
+      if (lassoBoundsHit(getObjectBounds(category, obj), poly)) list.push({ category: category, id: obj.id });
     };
     for (const key of ['compass', 'ruler', 'protractor']) {
       const inst = board.instruments[key];
       if (inst && inst.visible) tryAdd('instrument', inst);
     }
+    for (const fr of (board.frames || [])) tryAdd('frame', fr);
+    for (const sh of (board.shapes || [])) tryAdd('shape', sh);
     for (const s3 of (board.shapes3d || [])) tryAdd('shape3d', s3);
+    for (const im of (board.images || [])) tryAdd('image', im);
+    for (const tx of (board.texts || [])) tryAdd('text', tx);
+    for (const ln of (board.lines || [])) tryAdd('line', ln);
+    for (const st of (board.strokes || [])) tryAdd('stroke', st);
     return list;
   }
   function drawLasso() {
@@ -5048,6 +5076,32 @@
       }
     }
 
+    // v6.4: with the Lasso tool still active, dragging inside the
+    // lasso group moves EVERYTHING in it (writing/2D/text/3D/…);
+    // dragging outside starts a fresh loop (pen branch below).
+    if (uiState.activeTab === 'pen' && uiState.penSubTool === 'lasso' &&
+        multiActive && multiSelection.length > 1) {
+      const gHit = hitTestBoardObjects(wx, wy);
+      if (gHit && multiSelection.some((s) => s.category === gHit.category && s.id === gHit.id)) {
+        const items = [];
+        for (const s of multiSelection) {
+          const o = findObject(s.category, s.id);
+          if (!o) continue;
+          if (s.category === 'frame' && o.locked) continue;
+          items.push({ category: s.category, obj: o, orig: JSON.parse(JSON.stringify(o)) });
+        }
+        if (items.length) {
+          pushHistory();
+          interaction = { type: 'move_multi', items: items,
+            primaryCategory: gHit.category, primaryId: gHit.id,
+            startWx: wx, startWy: wy };
+          updateReadouts();
+          requestRender();
+          return;
+        }
+      }
+    }
+
     // 3. Mode-specific handling
     // v5.8: the 3D tab handles its own shapes directly (click select,
     // drag move, handles resize) — before, pointer presses in the 3D
@@ -5984,8 +6038,8 @@
     }
 
     // v4.25: lasso released — close the loop (last point back to the first)
-    // and select the instruments / 3D shapes whose centre falls inside
-    // it (v5.6 rule; writing is never selected). A plain click
+    // and select EVERYTHING under its boundary (v6.4 rule: writing,
+    // 2D, text, instruments, 3D — group move/delete synced). A plain click
     // (loop smaller than 10 px both ways) clears the selection, as the
     // marquee does. The selection state is the marquee's multiActive /
     // multiSelection, so move/delete/duplicate work unchanged.
@@ -6007,7 +6061,7 @@
           showToast('Selected ' + list.length + ' items');
         } else {
           selectedObject = null; multiActive = false; multiSelection = [];
-          showToast('Lasso selects instruments and 3D shapes only');
+          showToast('Nothing inside the lasso loop');
         }
       }
       updateReadouts();
@@ -7317,6 +7371,32 @@
     }
     // Sphere/hemisphere displaced fill: exactly 2/3 at action end.
     function sphereFill(t) { return (2 / 3) * ease01(actionT(t) / 0.8); }
+    // v6.4 clean fill (Rahul's video reference): one big outline,
+    // smooth blue fill rising layer by layer, minimal text.
+    // Fill fraction of the solid's volume at board t (eased,
+    // action completes by t=0.85 so formula can reveal last).
+    function cleanFill(t) { return ease01(actionT(t)); }
+    function filledVolumeCm3(obj, t) { return volumeCm3(obj) * cleanFill(t); }
+    // Spherical-cap height fraction (of diameter) whose cap holds
+    // `frac` of the sphere volume. Cap h=2r*u: Vcap/V = 3u^2-2u^3.
+    function sphereCapHeightFrac(frac) {
+      var f = Math.max(0, Math.min(1, frac || 0)), lo = 0, hi = 1;
+      for (var i = 0; i < 40; i++) {
+        var u = (lo + hi) / 2;
+        if (3 * u * u - 2 * u * u * u < f) lo = u; else hi = u;
+      }
+      return (lo + hi) / 2;
+    }
+    // Hemisphere fill height fraction (of r): cap of sphere r with
+    // height r*u holds fraction (3u^2-u^3)/2 of hemisphere volume.
+    function hemiCapHeightFrac(frac) {
+      var f = Math.max(0, Math.min(1, frac || 0)), lo = 0, hi = 1;
+      for (var i = 0; i < 40; i++) {
+        var u = (lo + hi) / 2;
+        if ((3 * u * u - u * u * u) / 2 < f) lo = u; else hi = u;
+      }
+      return (lo + hi) / 2;
+    }
     // Water filling: same volume, wider base -> lower level.
     // Returns level fractions of vessel height for original/wider.
     function waterLevels(wideFactor) {
@@ -7360,6 +7440,9 @@
       boxDimsCm: boxDimsCm, blockPlan: blockPlan,
       blocksPlacedVolume: blocksPlacedVolume, slicePlan: slicePlan,
       pourState: pourState, sphereFill: sphereFill, waterLevels: waterLevels,
+      cleanFill: cleanFill, filledVolumeCm3: filledVolumeCm3,
+      sphereCapHeightFrac: sphereCapHeightFrac,
+      hemiCapHeightFrac: hemiCapHeightFrac,
       engineDims: engineDims, OLD_EXTENT: OLD_EXTENT
     };
   })();
@@ -10086,437 +10169,372 @@ const GeoSolids3D = (function () {
     requestRender();
   }
 
-  // Main volume scene, drawn in board coords centred on the object.
-  // v6.3 realistic demonstrations adapted from the vetted other-AI
-  // lab: wooden blocks with partial cuts, slice stacking, steel-tap
-  // water filling, cone pours in exact thirds, sphere/hemisphere
-  // displaced volume exactly 2/3 with comparison bar. Board t 0..1
-  // synced; action completes by t=0.85, formula revealed last with
-  // term highlighting; no prediction pauses; per-object dims only.
+  // Main volume scene — v6.4 CLEAN FILL style (Rahul's video
+  // reference, 2026-12-23): clean panel, ONE big transparent shape
+  // centre, smooth blue fill rising layer by layer inside it,
+  // minimal text (title, counter, dims), formula + litre
+  // conversion revealed last (t > 0.85). Replaces the busy v6.3
+  // realistic demos for ALL 7 solids. Exact maths, typed dims,
+  // Reroll, no prediction pauses, synced state unchanged
+  // (shape3d_update, throttled). Cone keeps exact thirds into a
+  // matching cylinder; sphere/hemisphere keep exact 2/3.
   function drawVolumeScene(obj) {
     const a = obj.volAnim;
     if (!a || !a.mode) return;
     if (!(VOL.MODES[obj.kind] || []).some((m) => m[0] === a.mode)) return;
     const t = Math.max(0, Math.min(1, a.t || 0));
     const at = VOL.actionT(t);
+    const fill = VOL.cleanFill(t);
     const d = VOL.dimsCm(obj);
+    const V = VOL.volumeCm3(obj);
     const vb = volumeSceneBounds(obj);
     const W = vb.w, H = vb.h;
-    const cx = obj.x, top = vb.y, baseY = obj.y + H / 2 - 86;
-    const time = performance.now() / 1000;
+    const cx = obj.x, top = vb.y;
+    const dark = currentTheme === 'dark';
+    const ink = dark ? '#f1f5f9' : '#334155';
+    const muted = dark ? '#94a3b8' : '#64748b';
+    const titleCol = dark ? '#7dd3fc' : '#256d85';
+    const countCol = dark ? '#fbbf24' : '#c75b39';
+    const outline = dark ? 'rgba(226,232,240,0.85)' : 'rgba(51,65,85,0.75)';
+    const BLUE = 'rgba(59,130,246,0.78)';
+    const BLUE_TOP = 'rgba(147,197,253,0.95)';
+    const BLUE_SIDE = 'rgba(37,99,235,0.72)';
+
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(cx - W / 2, top, W, H, 16);
-    ctx.fillStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.94)' : 'rgba(255,255,255,0.96)';
+    ctx.fillStyle = dark ? 'rgba(15,23,42,0.96)' : 'rgba(255,255,255,0.98)';
     ctx.fill();
-    ctx.strokeStyle = '#7c3aed';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = dark ? 'rgba(148,163,184,0.45)' : '#e2e8f0';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.clip();
-    const modeLabel = ((VOL.MODES[obj.kind] || []).find((m) => m[0] === a.mode) || [a.mode, a.mode])[1];
-    volPill('Volume — ' + modeLabel, cx, top + 24, vb, 16, '#7c3aed');
-    let caption = '';
-    const hiBase = t > 0.85 && t <= 0.93;
-    const hiH = t > 0.93;
 
-    if (a.mode === 'cubes') {
-      const plan = VOL.blockPlan(obj);
-      const cell = Math.min(46, (W * 0.60) / (plan.nx + plan.ny * 0.45),
-        (H * 0.52) / (plan.nz + plan.ny * 0.26));
-      const ox = cx - (plan.nx + plan.ny * 0.45) * cell / 2;
-      const oy = baseY;
-      const ddx = cell * 0.45, ddy = -cell * 0.26;
-      const isoP = (i, j, k) => [ox + i * cell + j * ddx, oy - k * cell + j * ddy];
-      // acrylic container back walls + floor shadow
+    const text = (str, x, y, size, col, weight) => {
       ctx.save();
-      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.06)' : 'rgba(14,116,144,0.06)';
-      ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.55)' : 'rgba(15,23,42,0.4)';
-      ctx.lineWidth = 1.4;
-      const wall = (pts) => {
-        ctx.beginPath();
-        ctx.moveTo(pts[0][0], pts[0][1]);
-        for (let n = 1; n < pts.length; n++) ctx.lineTo(pts[n][0], pts[n][1]);
-        ctx.closePath(); ctx.fill(); ctx.stroke();
-      };
-      wall([isoP(0, plan.ny, 0), isoP(plan.nx, plan.ny, 0),
-        isoP(plan.nx, plan.ny, plan.nz), isoP(0, plan.ny, plan.nz)]);
-      wall([isoP(0, 0, 0), isoP(0, plan.ny, 0),
-        isoP(0, plan.ny, plan.nz), isoP(0, 0, plan.nz)]);
+      ctx.font = (weight || 600) + ' ' + size + 'px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = col;
+      ctx.fillText(str, x, y);
       ctx.restore();
-      // blocks fly in layer order; ALL blocks (settled + flying)
-      // depth-sorted together so flying never paints over front
-      // blocks wrongly (vet fix).
-      const batch = Math.max(1, Math.ceil(plan.total / 45));
-      const batches = Math.ceil(plan.total / batch);
-      const items = [];
-      let placed = 0;
-      for (let idx = 0; idx < plan.total; idx++) {
-        const bIdx = Math.floor(idx / batch);
-        const prog = batches <= 1 ? at :
-          (at - bIdx / batches) * batches / 0.22;
-        if (prog <= 0) continue;
-        const k = Math.floor(idx / plan.perLayer);
-        const rem = idx % plan.perLayer;
-        const j = Math.floor(rem / plan.nx);
-        const i = rem % plan.nx;
-        const dx = Math.min(1, (plan.l - i * plan.unit) / plan.unit);
-        const dy = Math.min(1, (plan.b - j * plan.unit) / plan.unit);
-        const dz = Math.min(1, (plan.h - k * plan.unit) / plan.unit);
-        const settled = prog >= 1;
-        if (settled) placed++;
-        items.push({ i: i, j: j, k: k, dx: dx, dy: dy, dz: dz,
-          prog: Math.min(1, prog), settled: settled,
-          partial: dx < 0.999 || dy < 0.999 || dz < 0.999 });
-      }
-      items.sort((p, q) => (p.i + p.j + p.k) - (q.i + q.j + q.k) || p.k - q.k);
-      const endGlow = at >= 1;
-      for (const q of items) {
-        const e = VOL.ease01(q.prog);
-        const lift = q.settled ? 0 : (1 - e) * 1.3;
-        volWoodBlock(ox, oy, cell, q.i, q.j, q.k, q.dx, q.dy, q.dz,
-          lift, endGlow, q.partial);
-      }
-      // front acrylic edges
+    };
+    const poly = (pts, fillCol, strokeCol, lw) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      if (fillCol) { ctx.fillStyle = fillCol; ctx.fill(); }
+      if (strokeCol) { ctx.strokeStyle = strokeCol; ctx.lineWidth = lw || 1.4; ctx.stroke(); }
+    };
+    const seg = (p, q, col, lw) => {
       ctx.save();
-      ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)';
-      ctx.lineWidth = 1.6;
-      const edge = (p, q) => {
-        ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
-      };
-      edge(isoP(plan.nx, 0, 0), isoP(0, 0, 0));
-      edge(isoP(plan.nx, 0, 0), isoP(plan.nx, plan.ny, 0));
-      edge(isoP(plan.nx, 0, 0), isoP(plan.nx, 0, plan.nz));
-      edge(isoP(plan.nx, 0, plan.nz), isoP(0, 0, plan.nz));
-      edge(isoP(plan.nx, 0, plan.nz), isoP(plan.nx, plan.ny, plan.nz));
+      ctx.strokeStyle = col; ctx.lineWidth = lw || 1.4;
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
       ctx.restore();
-      const volPlaced = VOL.blocksPlacedVolume(plan, placed);
-      const layer = VOL.layerForPlaced(placed, plan.perLayer, plan.nz);
-      volRuler(isoP(0, 0, 0)[0], isoP(0, 0, 0)[1] + 14,
-        isoP(plan.nx, 0, 0)[0], isoP(plan.nx, 0, 0)[1] + 14,
-        plan.l, VOL.fmt(plan.l) + ' cm', vb, hiBase ? '#0284c7' : null);
-      caption = placed + ' / ' + plan.total + ' blocks · layer ' + layer +
-        ' of ' + plan.nz + ' · filled ' + VOL.fmt(volPlaced) + ' cm³ (' +
-        VOL.fmtL(volPlaced) + ')' +
-        (plan.unit > 1 ? ' · each block ' + plan.unit + ' cm' : ' · 1 cm³ each');
-    } else if (a.mode === 'slices' && obj.kind === 'triPrism') {
-      // Equilateral triangle slices along length (board geometry;
-      // lab isosceles SA deliberately NOT imported).
-      const triArea = Math.sqrt(3) / 4 * d.a * d.a;
-      const triH = d.a * Math.sqrt(3) / 2;
-      const plan = VOL.slicePlan(d.l);
-      const cellW = Math.min(40, W * 0.52 / plan.count);
-      const triPx = Math.min(165, H * 0.44, W * 0.30);
-      const x0 = cx - plan.count * cellW / 2 - triPx * 0.36;
-      let done = 0, volFilled = 0;
-      for (let i = 0; i < plan.count; i++) {
-        const prog = (at - i / plan.count) * plan.count / 0.3;
-        if (prog <= 0) continue;
-        const thick = Math.min(1, (d.l - i * plan.unit) / plan.unit);
-        const e = VOL.ease01(Math.min(1, prog));
-        const slide = (1 - e) * cellW * 1.6;
-        const x = x0 + i * cellW + slide;
-        const wSlice = cellW * thick;
-        const partial = thick < 0.999;
-        // slope face + front triangle
-        ctx.beginPath();
-        ctx.moveTo(x + triPx * 0.72, baseY);
-        ctx.lineTo(x + wSlice + triPx * 0.72, baseY);
-        ctx.lineTo(x + wSlice + triPx * 0.36, baseY - triPx);
-        ctx.lineTo(x + triPx * 0.36, baseY - triPx);
-        ctx.closePath();
-        ctx.fillStyle = partial ? 'rgba(52,211,153,0.75)' : 'rgba(16,185,129,0.75)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(6,78,59,0.6)';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(x + wSlice, baseY);
-        ctx.lineTo(x + wSlice + triPx * 0.72, baseY);
-        ctx.lineTo(x + wSlice + triPx * 0.36, baseY - triPx);
-        ctx.closePath();
-        ctx.fillStyle = partial ? '#a7f3d0' : '#6ee7b7';
-        ctx.fill();
-        ctx.stroke();
-        if (prog >= 1) { done++; volFilled += triArea * plan.unit * thick; }
-        else volFilled += triArea * plan.unit * thick * e;
-      }
-      volRuler(x0, baseY + 16, x0 + plan.count * cellW, baseY + 16,
-        d.l, 'l = ' + VOL.fmt(d.l) + ' cm', vb, hiH ? '#d97706' : null);
-      volPill('a = ' + VOL.fmt(d.a) + ' cm · triangle height ' + VOL.fmt(triH) + ' cm',
-        cx, baseY - triPx - 26, vb, 13, hiBase ? '#0284c7' : null);
-      caption = done + ' / ' + plan.count + ' slices · triangle area √3/4 × ' +
-        VOL.fmt(d.a) + '² = ' + VOL.fmt(triArea) + ' cm² · filled ' +
-        VOL.fmt(volFilled) + ' cm³ (' + VOL.fmtL(volFilled) + ')';
-    } else if (a.mode === 'slices') {
-      // Cylinder: circular discs stack, clipped inside the glass.
-      const rPx = Math.min(92, W * 0.19), hPx = Math.min(205, H * 0.56);
-      const plan = VOL.slicePlan(d.h);
-      const sliceH = hPx / plan.count;
-      const baseArea = Math.PI * d.r * d.r;
-      const grads = [0.25, 0.5, 0.75, 1].map((f) => ({
-        frac: f, label: VOL.fmt(d.h * f) + ' cm'
-      }));
-      let done = 0, volFilled = 0;
+    };
+    // soft floor shadow ellipse (reference videos)
+    const shadow = (x, y, rx) => {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(cx - rPx, baseY - hPx, rPx * 2, hPx + rPx * 0.32);
-      ctx.clip(); // discs never paint above the rim (vet fix)
-      for (let i = 0; i < plan.count; i++) {
-        const prog = (at - i / plan.count) * plan.count / 0.3;
-        if (prog <= 0) continue;
-        const thick = Math.min(1, (d.h - i * plan.unit) / plan.unit);
-        const e = VOL.ease01(Math.min(1, prog));
-        const drop = (1 - e) * 42;
-        const syBot = baseY - i * sliceH - drop;
-        const syTop = syBot - sliceH * thick;
-        ctx.fillStyle = i % 2 ? '#0ea5e9' : '#38bdf8';
+      ctx.ellipse(x, y, rx, rx * 0.13, 0, 0, Math.PI * 2);
+      ctx.fillStyle = dark ? 'rgba(2,6,23,0.45)' : 'rgba(15,23,42,0.10)';
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const isCubes = a.mode === 'cubes';
+    const title = isCubes ? 'Count the cubes' : 'Volume has units';
+    const subtitle = isCubes ? 'volume = how many unit cubes fit inside'
+      : '1 cm³ = a cube 1 cm on every side';
+    text(title, cx, top + 30, 21, titleCol, 700);
+    text(subtitle, cx, top + 54, 13, muted, 500);
+
+    let counter = '';
+    let dimsLine = '';
+    let subLine = '';
+    const shapeTop = top + 92;
+    const shapeBase = top + H - 108;
+    const shapeH = shapeBase - shapeTop;
+
+    // ---- iso box (cube / cuboid): blue fill rising, layer grid ----
+    const drawIsoBox = (l, b, h, grid) => {
+      const depthX = 0.42, depthY = -0.24;
+      const unit = Math.min((W * 0.58) / (l + b * depthX),
+        shapeH / (h + b * Math.abs(depthY)));
+      const ox = cx - (l + b * depthX) * unit / 2;
+      const oy = shapeBase;
+      const P = (i, j, k) => [ox + (i + j * depthX) * unit,
+        oy + (j * depthY - k) * unit];
+      shadow(cx, oy + 14, (l + b * depthX) * unit * 0.42);
+      const fh = h * fill;
+      if (fill > 0.002) {
+        // filled part: front, side, top surface
+        poly([P(0, 0, 0), P(l, 0, 0), P(l, 0, fh), P(0, 0, fh)], BLUE);
+        poly([P(l, 0, 0), P(l, b, 0), P(l, b, fh), P(l, 0, fh)], BLUE_SIDE);
+        poly([P(0, 0, fh), P(l, 0, fh), P(l, b, fh), P(0, b, fh)], BLUE_TOP);
+        if (grid) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+          ctx.lineWidth = 1;
+          const plan = VOL.blockPlan(obj);
+          for (let i = 1; i < plan.nx; i++) {
+            const x = i * plan.unit;
+            if (x >= l) break;
+            seg(P(x, 0, 0), P(x, 0, fh), 'rgba(255,255,255,0.55)', 1);
+          }
+          for (let k = 1; k < plan.nz; k++) {
+            const z = k * plan.unit;
+            if (z >= fh) break;
+            seg(P(0, 0, z), P(l, 0, z), 'rgba(255,255,255,0.55)', 1);
+            seg(P(l, 0, z), P(l, b, z), 'rgba(255,255,255,0.45)', 1);
+          }
+          ctx.restore();
+        }
+      }
+      // clean thin outline of the whole box
+      const edges = [
+        [P(0,0,0),P(l,0,0)],[P(l,0,0),P(l,b,0)],[P(l,b,0),P(0,b,0)],[P(0,b,0),P(0,0,0)],
+        [P(0,0,h),P(l,0,h)],[P(l,0,h),P(l,b,h)],[P(l,b,h),P(0,b,h)],[P(0,b,h),P(0,0,h)],
+        [P(0,0,0),P(0,0,h)],[P(l,0,0),P(l,0,h)],[P(l,b,0),P(l,b,h)],[P(0,b,0),P(0,b,h)]
+      ];
+      for (const e of edges) seg(e[0], e[1], outline, 1.4);
+    };
+
+    // ---- clean cylinder outline + blue fill ----
+    const drawCyl = (ccx, baseY, rPx, hPx, fillFrac, ticks) => {
+      const ry = Math.max(6, rPx * 0.30);
+      const topY = baseY - hPx;
+      const f = Math.max(0, Math.min(1, fillFrac || 0));
+      const surfY = baseY - hPx * f;
+      shadow(ccx, baseY + 10, rPx * 1.02);
+      if (f > 0.002) {
+        ctx.save();
         ctx.beginPath();
-        ctx.ellipse(cx, syBot, rPx - 2, rPx * 0.27, 0, 0, Math.PI);
-        ctx.lineTo(cx - rPx + 2, syTop);
-        ctx.ellipse(cx, syTop, rPx - 2, rPx * 0.27, 0, Math.PI, 0, true);
+        ctx.moveTo(ccx - rPx, surfY);
+        ctx.lineTo(ccx - rPx, baseY);
+        ctx.ellipse(ccx, baseY, rPx, ry * 0.85, 0, Math.PI, 0, true);
+        ctx.lineTo(ccx + rPx, surfY);
         ctx.closePath();
+        ctx.fillStyle = BLUE;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(15,23,42,0.5)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#bae6fd';
+        ctx.restore();
         ctx.beginPath();
-        ctx.ellipse(cx, syTop, rPx - 2, rPx * 0.27, 0, 0, Math.PI * 2);
+        ctx.ellipse(ccx, surfY, rPx, ry * 0.85, 0, 0, Math.PI * 2);
+        ctx.fillStyle = BLUE_TOP;
         ctx.fill();
-        ctx.stroke();
-        if (prog >= 1) { done++; volFilled += baseArea * plan.unit * thick; }
-        else volFilled += baseArea * plan.unit * thick * e;
+      }
+      ctx.save();
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ccx - rPx, topY); ctx.lineTo(ccx - rPx, baseY);
+      ctx.moveTo(ccx + rPx, topY); ctx.lineTo(ccx + rPx, baseY);
+      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(ccx, baseY, rPx, ry * 0.85, 0, 0, Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(ccx, topY, rPx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+      if (ticks) {
+        ctx.font = '600 12px Inter, sans-serif';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = muted;
+        for (const tk of ticks) {
+          const gy = baseY - hPx * tk.frac;
+          seg([ccx + rPx - 10, gy], [ccx + rPx, gy], outline, 1.2);
+          if (tk.label) ctx.fillText(tk.label, ccx + rPx + 6, gy);
+        }
       }
       ctx.restore();
-      volGlassCylinder(cx, baseY, rPx, hPx, 0,
-        { graduations: grads, box: vb, time: time });
-      volRuler(cx - rPx - 16, baseY, cx - rPx - 16, baseY - hPx,
-        d.h, 'h = ' + VOL.fmt(d.h) + ' cm', vb, hiH ? '#d97706' : null);
-      volPill('r = ' + VOL.fmt(d.r) + ' cm', cx, baseY - hPx - 24, vb, 13,
-        hiBase ? '#0284c7' : null);
-      caption = done + ' / ' + plan.count + ' discs · base πr² = ' +
-        VOL.fmt(baseArea) + ' cm² · filled ' + VOL.fmt(volFilled) +
-        ' cm³ (' + VOL.fmtL(volFilled) + ')';
-    } else if (a.mode === 'pour') {
+      return surfY;
+    };
+
+    if (obj.kind === 'cube' || obj.kind === 'cuboid' ||
+        obj.kind === 'rectPrism' || obj.kind === 'squarePrism') {
+      const bd = VOL.boxDimsCm(obj);
+      drawIsoBox(bd.l, bd.b, bd.h, isCubes);
+      if (isCubes) {
+        const plan = VOL.blockPlan(obj);
+        const placed = Math.min(plan.total, Math.floor(fill * plan.total + 1e-9));
+        const layer = VOL.layerForPlaced(Math.max(placed, 1), plan.perLayer, plan.nz);
+        counter = placed + (placed === 1 ? ' unit cube' : ' unit cubes');
+        subLine = '1 row: ' + plan.nx + ' cubes · 1 layer: ' + plan.nx +
+          ' × ' + plan.ny + ' = ' + plan.perLayer +
+          (plan.nz > 1 ? ' · layer ' + layer + ' of ' + plan.nz : '');
+      } else {
+        counter = VOL.fmt(V * fill) + ' cm³';
+      }
+      dimsLine = (obj.kind === 'cube' ? 'a cube ' : '') +
+        VOL.fmt(bd.l) + ' cm × ' + VOL.fmt(bd.b) + ' cm × ' + VOL.fmt(bd.h) + ' cm';
+    } else if (obj.kind === 'triPrism') {
+      // Fill progresses along the length: base area × length.
+      const triH = d.a * Math.sqrt(3) / 2;
+      const lenPx = Math.min(W * 0.52, shapeH * 1.5);
+      const triPx = Math.min(shapeH * 0.92, lenPx * (triH / d.l) * 1.6, W * 0.34);
+      const x0 = cx - lenPx / 2 - triPx * 0.30;
+      const baseY = shapeBase;
+      const dx = triPx * 0.60, dy = -triPx * 0.34;
+      const A = [x0, baseY], B = [x0 + triPx * 1.15, baseY],
+        C = [x0 + triPx * 0.575, baseY - triPx];
+      const A2 = [A[0] + lenPx, A[1] + dy], B2 = [B[0] + lenPx, B[1] + dy],
+        C2 = [C[0] + lenPx, C[1] + dy];
+      shadow(cx, baseY + 14, lenPx * 0.48);
+      if (fill > 0.002) {
+        const fx = lenPx * fill;
+        const fA = [A[0] + fx, A[1] + dy * fill], fB = [B[0] + fx, B[1] + dy * fill],
+          fC = [C[0] + fx, C[1] + dy * fill];
+        poly([A, B, fB, fA], BLUE_SIDE);
+        poly([B, C, fC, fB], BLUE);
+        poly([fA, fB, fC], BLUE_TOP);
+        const plan = VOL.slicePlan(d.l);
+        ctx.save();
+        for (let i = 1; i < plan.count; i++) {
+          const fr = (i * plan.unit) / d.l;
+          if (fr >= fill) break;
+          const sA = [A[0] + lenPx * fr, A[1] + dy * fr];
+          const sB = [B[0] + lenPx * fr, B[1] + dy * fr];
+          const sC = [C[0] + lenPx * fr, C[1] + dy * fr];
+          seg(sB, sC, 'rgba(255,255,255,0.55)', 1);
+          seg(sA, sB, 'rgba(255,255,255,0.4)', 1);
+        }
+        ctx.restore();
+      }
+      for (const e of [[A,B],[B,C],[C,A],[A2,B2],[B2,C2],[C2,A2],[A,A2],[B,B2],[C,C2]]) {
+        seg(e[0], e[1], outline, 1.4);
+      }
+      counter = VOL.fmt(V * fill) + ' cm³';
+      dimsLine = 'triangle side ' + VOL.fmt(d.a) + ' cm · length ' + VOL.fmt(d.l) + ' cm';
+      subLine = 'base area × length';
+    } else if (obj.kind === 'cylinder') {
+      const rPx = Math.min(W * 0.20, shapeH * 0.42);
+      const hPx = Math.min(shapeH, rPx * 2 * (d.h / (2 * d.r)) * 1.15 + 40);
+      drawCyl(cx, shapeBase, rPx, hPx, fill, null);
+      if (a.mode === 'slices') {
+        const plan = VOL.slicePlan(d.h);
+        ctx.save();
+        for (let i = 1; i < plan.count; i++) {
+          const fr = (i * plan.unit) / d.h;
+          if (fr >= fill) break;
+          const gy = shapeBase - hPx * fr;
+          ctx.beginPath();
+          ctx.ellipse(cx, gy, rPx, rPx * 0.26, 0, 0, Math.PI);
+          ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        ctx.restore();
+        subLine = 'base area πr² × height';
+      }
+      counter = VOL.fmt(V * fill) + ' cm³';
+      dimsLine = 'r = ' + VOL.fmt(d.r) + ' cm · h = ' + VOL.fmt(d.h) + ' cm';
+    } else if (obj.kind === 'cone') {
       const st = VOL.pourState(t);
-      const rPx = Math.min(80, W * 0.17), hPx = Math.min(195, H * 0.52);
-      const cylCx = cx + W * 0.22;
-      const coneRestCx = cx - W * 0.26;
-      const coneRestTop = baseY - hPx;
-      const coneX = coneRestCx + (cylCx - rPx * 0.85 - coneRestCx) * st.move;
-      const coneY = coneRestTop - hPx * 0.62 * st.move;
-      const tilt = st.tilt * 1.25;
-      const V = VOL.volumeCm3(obj);
-      const grads = [
-        { frac: 1 / 3, label: '⅓ = ' + VOL.fmt(V) + ' cm³' },
-        { frac: 2 / 3, label: '⅔ = ' + VOL.fmt(2 * V) + ' cm³' },
-        { frac: 1, label: 'full = ' + VOL.fmt(3 * V) + ' cm³' }
-      ];
-      const info = volGlassCylinder(cylCx, baseY, rPx, hPx, st.cylFill, {
-        graduations: grads, box: vb, active: st.pouring, time: time,
-        label: 'cylinder same r, same h'
-      });
+      const rPx = Math.min(W * 0.16, shapeH * 0.36);
+      const hPx = Math.min(shapeH * 0.82, rPx * 2.1);
+      const cylCx = cx + W * 0.20;
+      const coneCx = cx - W * 0.24;
+      const baseY = shapeBase;
+      drawCyl(cylCx, baseY, rPx, hPx, st.cylFill, [
+        { frac: 1 / 3, label: '⅓' }, { frac: 2 / 3, label: '⅔' },
+        { frac: 1, label: 'full' }
+      ]);
+      // cone: clean outline, blue drains as it pours (tilt + move)
+      const coneX = coneCx + (cylCx - rPx * 0.9 - coneCx) * st.move;
+      const coneY = (baseY - hPx) - hPx * 0.55 * st.move;
+      const tilt = st.tilt * 1.2;
+      shadow(coneCx, baseY + 10, rPx);
+      ctx.save();
+      ctx.translate(coneX, coneY);
+      ctx.rotate(tilt);
+      const ry = Math.max(5, rPx * 0.30);
+      if (st.coneFill > 0.005) {
+        const hr = st.coneHeightFrac;
+        const surfY = hPx * (1 - hr);
+        poly([[-rPx * hr, surfY], [0, hPx], [rPx * hr, surfY]], BLUE);
+        ctx.beginPath();
+        ctx.ellipse(0, surfY, rPx * hr, ry * hr, 0, 0, Math.PI * 2);
+        ctx.fillStyle = BLUE_TOP;
+        ctx.fill();
+      }
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-rPx, 0); ctx.lineTo(0, hPx); ctx.lineTo(rPx, 0);
+      ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 0, rPx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
       if (st.pouring) {
         const lipX = coneX + rPx * Math.cos(tilt);
         const lipY = coneY + rPx * Math.sin(tilt);
+        const surfY = baseY - hPx * st.cylFill;
         ctx.save();
-        ctx.strokeStyle = 'rgba(56,189,248,0.9)';
-        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = 'rgba(59,130,246,0.9)';
+        ctx.lineWidth = 3;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(lipX, lipY);
-        ctx.quadraticCurveTo(lipX + (cylCx - lipX) * 0.65, lipY + 14, cylCx, info.surfY);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.lineWidth = 1.2;
+        ctx.quadraticCurveTo(lipX + (cylCx - lipX) * 0.65, lipY + 12, cylCx, surfY);
         ctx.stroke();
         ctx.restore();
       }
-      volGlassCone(coneX, coneY, rPx * 2, hPx, st.coneFill, tilt);
-      volPill('cone r=' + VOL.fmt(d.r) + ' h=' + VOL.fmt(d.h) +
-        ' slant=' + VOL.fmt(Math.hypot(d.r, d.h)),
-        coneRestCx, baseY + 24, vb, 13);
-      volPill(at >= 1 ? '3 cones = 1 cylinder!' :
-        'Pour ' + (st.pourIndex + 1) + ' of 3', cx, top + 56, vb, 14, '#7c3aed');
-      caption = 'cylinder ' + Math.round(st.cylFill * 100) + '% full · ' +
-        VOL.fmt(3 * V * st.cylFill) + ' cm³ (' + VOL.fmtL(3 * V * st.cylFill) +
-        ') · each cone = ⅓ cylinder';
-    } else if (a.mode === 'sphereCyl' || a.mode === 'hemiCyl') {
-      const isSphere = a.mode === 'sphereCyl';
-      const rPx = Math.min(84, W * 0.18);
+      counter = at >= 1 ? '3 cones = 1 cylinder'
+        : 'Pour ' + (st.pourIndex + 1) + ' of 3';
+      dimsLine = 'cone r = ' + VOL.fmt(d.r) + ' cm · h = ' + VOL.fmt(d.h) +
+        ' cm · cylinder same r, same h';
+      subLine = 'cylinder ' + VOL.fmt(3 * V * st.cylFill) + ' cm³ · each cone = ⅓';
+    } else if (obj.kind === 'sphere' || obj.kind === 'hemisphere') {
+      const isSphere = obj.kind === 'sphere';
+      const rPx = Math.min(W * 0.17, shapeH * (isSphere ? 0.40 : 0.52));
       const cylH = isSphere ? 2 * rPx : rPx;
-      const fill = VOL.sphereFill(t);
-      const V = VOL.volumeCm3(obj);
-      const leftCx = cx - W * 0.24, rightCx = cx + W * 0.24;
-      const lower = VOL.ease01(at / 0.25);
-      const dropOff = (1 - lower) * 54;
-      // left matching cylinder back + solid lowering in
+      const baseY = shapeBase;
+      const leftCx = cx - W * 0.21, rightCx = cx + W * 0.21;
+      // matching cylinder (left) with solid inside, blue fill rising
+      drawCyl(leftCx, baseY, rPx, cylH, 0, null);
       ctx.save();
-      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
-      ctx.fillRect(leftCx - rPx, baseY - cylH, rPx * 2, cylH);
-      const grad = ctx.createRadialGradient(
-        leftCx - rPx * 0.34, baseY - cylH + rPx * 0.6, rPx * 0.08,
-        leftCx, baseY - cylH / 2, rPx * 1.05);
-      grad.addColorStop(0, '#ddd6fe');
-      grad.addColorStop(0.45, '#8b5cf6');
-      grad.addColorStop(1, '#4c1d95');
-      ctx.fillStyle = grad;
       ctx.beginPath();
-      if (isSphere) ctx.arc(leftCx, baseY - rPx - dropOff, rPx, 0, Math.PI * 2);
-      else ctx.arc(leftCx, baseY - dropOff, rPx, Math.PI, 0);
+      if (isSphere) ctx.arc(leftCx, baseY - rPx, rPx, 0, Math.PI * 2);
+      else ctx.arc(leftCx, baseY, rPx, Math.PI, 0);
       ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(15,23,42,0.5)';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.ellipse(leftCx, isSphere ? baseY - rPx - dropOff : baseY - dropOff,
-        rPx, rPx * 0.27, 0, 0, Math.PI);
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-      ctx.setLineDash([4, 4]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.clip();
+      const capFrac = isSphere ? VOL.sphereCapHeightFrac(fill)
+        : VOL.hemiCapHeightFrac(fill);
+      const fillH = (isSphere ? 2 * rPx : rPx) * capFrac;
+      ctx.fillStyle = BLUE;
+      ctx.fillRect(leftCx - rPx, baseY - fillH, rPx * 2, fillH);
+      ctx.fillStyle = BLUE_TOP;
+      ctx.fillRect(leftCx - rPx, baseY - fillH - 2, rPx * 2, 4);
       ctx.restore();
-      volGlassCylinder(leftCx, baseY, rPx, cylH, 0, {
-        box: vb, time: time,
-        label: (isSphere ? 'sphere' : 'hemisphere') + ' r=' + VOL.fmt(d.r) +
-          ' in cylinder h=' + (isSphere ? '2r' : 'r')
-      });
-      const grads = [
-        { frac: 1 / 3, label: '⅓' },
-        { frac: 2 / 3, label: '⅔ = ' + VOL.fmt(V) + ' cm³' },
-        { frac: 1, label: 'full = ' + VOL.fmt(V * 1.5) + ' cm³' }
-      ];
-      volGlassCylinder(rightCx, baseY, rPx, cylH, fill, {
-        graduations: grads, box: vb, hue: 'violet',
-        active: at > 0.2 && at < 0.85, time: time,
-        label: 'displaced volume'
-      });
-      // 2/3 comparison bar
-      const barP = VOL.ease01((at - 0.75) / 0.25);
-      if (barP > 0.01) {
-        const barW = Math.min(W * 0.72, 460), barH = 22;
-        const bx = cx - barW / 2, by = baseY + 44;
-        ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(bx, by, barW, barH, 7);
-        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(15,23,42,0.9)' : 'rgba(255,255,255,0.94)';
-        ctx.fill();
-        ctx.strokeStyle = '#94a3b8';
-        ctx.stroke();
-        ctx.clip();
-        ctx.fillStyle = '#8b5cf6';
-        ctx.fillRect(bx, by, barW * (2 / 3) * barP, barH);
-        ctx.fillStyle = 'rgba(148,163,184,0.35)';
-        ctx.fillRect(bx + barW * (2 / 3) * barP, by, barW * (1 / 3) * barP, barH);
-        ctx.restore();
-        if (barP > 0.6) {
-          volLabel((isSphere ? 'sphere' : 'hemisphere') + ' = ⅔ (' + VOL.fmt(V) + ' cm³)',
-            bx + barW / 3, by + barH / 2, 12, '#ffffff');
-          volLabel('empty ⅓', bx + barW * 5 / 6, by + barH / 2, 12);
-        }
-      }
-      caption = 'displaced ' + VOL.fmt(V * fill / (2 / 3)) + ' cm³ (' +
-        VOL.fmtL(V * fill / (2 / 3)) + ') · exactly ⅔ of matching cylinder';
-    } else if (a.mode === 'water') {
-      // Steel tap fills original vessel, then same water into a
-      // wider vessel: level lower. Exact same-volume levels.
-      const levels = VOL.waterLevels(1.6);
-      const V = VOL.volumeCm3(obj);
-      const phase1 = VOL.ease01(at / 0.45);
-      const phase2 = VOL.ease01((at - 0.5) / 0.45);
-      const hPx = Math.min(200, H * 0.54);
-      const drawVessel = (vcx, rPx, fillFrac, label, active) => {
-        if (obj.kind === 'cylinder') {
-          return volGlassCylinder(vcx, baseY, rPx, hPx, fillFrac, {
-            box: vb, active: active, time: time, label: label,
-            graduations: [0.25, 0.5, 0.75, 1].map((f) => ({ frac: f, label: '' }))
-          });
-        }
-        // rectangular glass tank for cube/cuboid
-        const tw = rPx * 2;
-        ctx.save();
-        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(186,230,253,0.07)' : 'rgba(14,116,144,0.07)';
-        ctx.fillRect(vcx - tw / 2, baseY - hPx, tw, hPx);
-        if (fillFrac > 0.002) {
-          const fh = hPx * Math.min(1, fillFrac);
-          const grad = ctx.createLinearGradient(vcx - tw / 2, baseY - fh, vcx + tw / 2, baseY);
-          grad.addColorStop(0, 'rgba(56,189,248,0.82)');
-          grad.addColorStop(1, 'rgba(3,105,161,0.92)');
-          ctx.fillStyle = grad;
-          ctx.fillRect(vcx - tw / 2 + 1, baseY - fh, tw - 2, fh);
-          ctx.fillStyle = 'rgba(147,235,255,0.88)';
-          ctx.fillRect(vcx - tw / 2 + 1, baseY - fh - 2, tw - 2, 4);
-          if (active) {
-            ctx.strokeStyle = 'rgba(255,255,255,0.8)';
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.ellipse(vcx, baseY - fh, 8 + (time * 30 % 26), 3, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        }
-        ctx.strokeStyle = currentTheme === 'dark' ? 'rgba(203,235,255,0.8)' : 'rgba(15,23,42,0.55)';
-        ctx.lineWidth = 1.8;
-        ctx.strokeRect(vcx - tw / 2, baseY - hPx, tw, hPx);
-        ctx.fillStyle = currentTheme === 'dark' ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.65)';
-        ctx.fillRect(vcx - tw / 2 + 5, baseY - hPx + 6, 5, hPx - 12);
-        ctx.restore();
-        volPill(label, vcx, baseY + 24, vb, 13);
-        return { surfY: baseY - hPx * Math.min(1, fillFrac) };
-      };
-      const r1 = Math.min(62, W * 0.13);
-      const info1 = drawVessel(cx - W * 0.24, r1, phase1 * levels.original,
-        'original base', phase1 > 0.02 && phase1 < 0.98);
-      const info2 = drawVessel(cx + W * 0.24, r1 * Math.sqrt(levels.wideFactor),
-        phase2 * levels.wider, 'wider base — same water',
-        phase2 > 0.02 && phase2 < 0.98);
-      const tapScale = Math.max(0.7, Math.min(1.05, W / 620));
-      if (at < 0.5) {
-        volTap(cx - W * 0.24, Math.max(top + 52, baseY - hPx - 46), tapScale,
-          VOL.ease01(at / 0.06) * (1 - VOL.ease01((at - 0.42) / 0.06)),
-          phase1 > 0.02 && phase1 < 0.98 ? 1 : 0, info1.surfY, time);
-      } else {
-        volTap(cx + W * 0.24, Math.max(top + 52, baseY - hPx - 46), tapScale,
-          VOL.ease01((at - 0.5) / 0.06) * (1 - VOL.ease01((at - 0.92) / 0.06)),
-          phase2 > 0.02 && phase2 < 0.98 ? 1 : 0, info2.surfY, time);
-      }
-      const poured = V * Math.max(phase1, phase2);
-      caption = 'same water ' + VOL.fmt(poured) + ' cm³ (' + VOL.fmtL(poured) +
-        ') · wider base → lower level · V = base area × height';
+      ctx.save();
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      if (isSphere) ctx.arc(leftCx, baseY - rPx, rPx, 0, Math.PI * 2);
+      else { ctx.arc(leftCx, baseY, rPx, Math.PI, 0); ctx.closePath(); }
+      ctx.stroke();
+      ctx.restore();
+      // displaced volume cylinder (right) fills to exactly 2/3
+      drawCyl(rightCx, baseY, rPx, cylH, VOL.sphereFill(t), [
+        { frac: 2 / 3, label: '⅔' }, { frac: 1, label: 'full' }
+      ]);
+      counter = VOL.fmt(V * fill) + ' cm³';
+      dimsLine = (isSphere ? 'sphere' : 'hemisphere') + ' r = ' + VOL.fmt(d.r) +
+        ' cm · cylinder h = ' + (isSphere ? '2r' : 'r');
+      subLine = 'exactly ⅔ of the matching cylinder';
     }
 
-    if (caption) volPill(caption, cx, baseY + 52, vb, 13.5);
-    // formula revealed last, terms highlighted in turn
+    if (counter) text(counter, cx, top + 80, 20, countCol, 700);
+    if (dimsLine) text(dimsLine, cx, top + H - 78, 14, muted, 500);
+    if (subLine) text(subLine, cx, top + H - 56, 13, ink, 600);
+
+    // formula + litre conversion revealed last (reference video)
     if (t > 0.85) {
       const f = VOL.volumeFormula(obj);
-      const parts = [
-        { text: 'Volume = ', col: null },
-        { text: f.symbolic, col: hiBase ? '#0284c7' : null },
-        { text: ' = ' + f.numeric + ' = ', col: null },
-        { text: VOL.fmt(f.total) + ' cm³', col: hiH ? '#059669' : null },
-        { text: ' · SA = ' + VOL.fmt(VOL.surfaceAreaCm2(obj)) + ' cm²', col: null }
-      ];
-      ctx.save();
-      ctx.font = '700 16px Inter, sans-serif';
-      const tw = parts.reduce((sum, part) => sum + ctx.measureText(part.text).width, 0);
-      ctx.fillStyle = currentTheme === 'dark' ? 'rgba(30,41,59,0.97)' : 'rgba(255,255,255,0.97)';
-      ctx.strokeStyle = '#7c3aed';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(cx - tw / 2 - 14, top + H - 44, tw + 28, 34, 10);
-      ctx.fill(); ctx.stroke();
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      let tx = cx - tw / 2;
-      for (const part of parts) {
-        ctx.fillStyle = part.col ||
-          (currentTheme === 'dark' ? '#f1f5f9' : '#0f172a');
-        ctx.fillText(part.text, tx, top + H - 26);
-        tx += ctx.measureText(part.text).width;
-      }
-      ctx.restore();
+      const litres = V / 1000;
+      const litreStr = Math.abs(litres - 1) < 1e-9 ? '= 1 litre of water'
+        : '= ' + VOL.fmtL(V) + ' of water';
+      text(f.numeric + ' = ' + VOL.fmt(f.total) + ' cm³',
+        cx, top + H - 34, 17, countCol, 700);
+      text(litreStr, cx, top + H - 13, 14, titleCol, 700);
     }
-    // ✕ close button (top-right, above clip content)
+    // ✕ close button (top-right)
     ctx.save();
     ctx.beginPath();
     ctx.arc(vb.closeX, vb.closeY, vb.closeR, 0, Math.PI * 2);
