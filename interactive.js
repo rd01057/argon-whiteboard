@@ -2155,6 +2155,9 @@
       drawSelectionOverlay(selectedObject);
     }
 
+    // 10a0. v6.6 group box + ✕ deselect button around a lasso/marquee group
+    drawGroupSelectionBox();
+
     // 10a. v4.3 magnetic snap guide lines (while a frame drag is snapped)
     drawSnapGuides();
 
@@ -4136,6 +4139,66 @@
     ctx.setLineDash([]);
     ctx.restore();
   }
+  // v6.6: lasso/marquee deselect (Rahul: could select writings/
+  // pictures/shapes but could not deselect). One clear path used by
+  // tap-outside, Select tool, Esc and the group box ✕. Selection is
+  // per-device, so clearing syncs nothing and needs no new messages.
+  function clearSelection() {
+    selectedObject = null; multiActive = false; multiSelection = [];
+  }
+  function multiSelectionBounds() {
+    if (!multiActive || !multiSelection.length) return null;
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity, found = false;
+    for (const sel of multiSelection) {
+      const obj = findObject(sel.category, sel.id);
+      if (!obj) continue;
+      const b = getObjectBounds(sel.category, obj);
+      if (!b) continue;
+      found = true;
+      x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y);
+      x2 = Math.max(x2, b.x + b.w); y2 = Math.max(y2, b.y + b.h);
+    }
+    if (!found) return null;
+    const pad = 10 / viewport.zoom;
+    return { x: x1 - pad, y: y1 - pad, w: (x2 - x1) + pad * 2, h: (y2 - y1) + pad * 2 };
+  }
+  function groupClearButton() {
+    const b = multiSelectionBounds();
+    if (!b) return null;
+    return { x: b.x + b.w, y: b.y, r: 13 / viewport.zoom, bounds: b };
+  }
+  function groupClearHit(wx, wy) {
+    const btn = groupClearButton();
+    if (!btn) return false;
+    return Math.hypot(wx - btn.x, wy - btn.y) <= btn.r * 1.5;
+  }
+  function drawGroupSelectionBox() {
+    const btn = groupClearButton();
+    if (!btn) return;
+    const b = btn.bounds;
+    ctx.save();
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 1.5 / viewport.zoom;
+    ctx.setLineDash([7 / viewport.zoom, 5 / viewport.zoom]);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
+    // ✕ clear button on the top-right corner — big enough for touch
+    // on the BenQ board, constant screen size at any zoom.
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2 / viewport.zoom;
+    ctx.beginPath();
+    ctx.arc(btn.x, btn.y, btn.r, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    const d = btn.r * 0.45;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(btn.x - d, btn.y - d); ctx.lineTo(btn.x + d, btn.y + d);
+    ctx.moveTo(btn.x + d, btn.y - d); ctx.lineTo(btn.x - d, btn.y + d);
+    ctx.stroke();
+    ctx.restore();
+  }
   function setObjectFromOrig(category, obj, orig, dx, dy) {
     if (category === 'instrument') {
       // v5.6: group move (lasso) — compass moves both tips, ruler /
@@ -4822,6 +4885,15 @@
     const wx = world.x;
     const wy = world.y;
 
+    // v6.6: ✕ on the group box deselects everything, from any tool.
+    if (groupClearHit(wx, wy)) {
+      clearSelection();
+      interaction = null;
+      updateReadouts();
+      requestRender();
+      return;
+    }
+
     // v4.12: Check if teacher grabbed the Spotlight Curtain handle bar first
     if (board.spotlight && board.spotlight.enabled && isTeacher()) {
       const spFr = getSpotlightFrame();
@@ -5078,9 +5150,15 @@
     // lasso group moves EVERYTHING in it (writing/2D/text/3D/…);
     // dragging outside starts a fresh loop (pen branch below).
     if (uiState.activeTab === 'pen' && uiState.penSubTool === 'lasso' &&
-        multiActive && multiSelection.length > 1) {
+        multiActive && multiSelection.length >= 1) {
       const gHit = hitTestBoardObjects(wx, wy);
-      if (gHit && multiSelection.some((s) => s.category === gHit.category && s.id === gHit.id)) {
+      const gBounds = multiSelectionBounds();
+      const insideGroup = gBounds && wx >= gBounds.x && wx <= gBounds.x + gBounds.w &&
+        wy >= gBounds.y && wy <= gBounds.y + gBounds.h;
+      // v6.6: press OUTSIDE the group box = deselect + start a fresh
+      // lasso (pen branch below clears and replaces). Press inside
+      // the box (on an item or empty space between items) moves it.
+      if (insideGroup) {
         const items = [];
         for (const s of multiSelection) {
           const o = findObject(s.category, s.id);
@@ -5091,7 +5169,8 @@
         if (items.length) {
           pushHistory();
           interaction = { type: 'move_multi', items: items,
-            primaryCategory: gHit.category, primaryId: gHit.id,
+            primaryCategory: gHit ? gHit.category : items[0].category,
+            primaryId: gHit ? gHit.id : items[0].obj.id,
             startWx: wx, startWy: wy };
           updateReadouts();
           requestRender();
@@ -5318,8 +5397,9 @@
       // marquee). Selection only, so no pushHistory. Teacher-only is already
       // enforced above (students pan instead).
       if (uiState.penSubTool === 'lasso') {
-        selectedObject = null;
-        multiActive = false; multiSelection = [];
+        // v6.6: a new lasso replaces the old selection; a plain tap
+        // on empty board outside the group therefore deselects.
+        clearSelection();
         interaction = { type: 'lasso', points: [{ x: wx, y: wy }] };
         lasso = [{ x: wx, y: wy }];
         requestRender();
@@ -6573,7 +6653,7 @@
           cropMode = null;
           showToast('Crop cancelled');
         } else {
-          selectedObject = null; multiActive = false; multiSelection = [];
+          clearSelection(); // v6.6: Esc deselects the lasso group
         }
         updateReadouts();
         requestRender();
@@ -11738,6 +11818,9 @@ const GeoSolids3D = (function () {
   // @shared-eraser-slider-end
 
   function selectPenSubTool(sub) {
+    // v6.6: leaving the Lasso tool for Pen/Eraser/etc. deselects
+    // the group, so the box never lingers while writing.
+    if (sub !== 'lasso' && multiActive) { clearSelection(); updateReadouts(); requestRender(); }
     uiState.penSubTool = sub;
     // v4.25: remember which eraser was last used, so the shared size
     // slider still has a tool to edit when a non-eraser tool is active.
@@ -11780,6 +11863,10 @@ const GeoSolids3D = (function () {
   }
 
   function switchTab(tabName) {
+    // v6.6: tapping the Select tool deselects any lasso group
+    // (Rahul's ask). Group move/delete stay available with the
+    // Lasso tool still active, Delete key and the ✕ button.
+    if (tabName === 'select') { clearSelection(); updateReadouts(); requestRender(); }
     uiState.activeTab = tabName;
     // v4.25: the Pen tab always opens on the Pen tool itself — the last-used
     // sub-tool (eraser, rubber, highlighter, laser) must not stick across
@@ -11838,6 +11925,7 @@ const GeoSolids3D = (function () {
     document.querySelectorAll('[data-tab-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tabName = btn.getAttribute('data-tab-btn');
+        if (tabName === 'select') { clearSelection(); updateReadouts(); requestRender(); } // v6.6
         if (tabName === uiState.activeTab && isSubBarOpen()) setSubBarOpen(false);
         else switchTab(tabName);
       });

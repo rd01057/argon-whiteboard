@@ -1,4 +1,15 @@
-# Geo Board — Geometry Whiteboard v6.5
+# Geo Board — Geometry Whiteboard v6.6
+
+## v6.6 — what is new (Rahul's list, 2026-12-24/25)
+
+- **Lasso deselect fixed**: after lasso-selecting writings,
+  pictures or shapes, the group now shows a dashed box with a red
+  ✕ button on its top-right corner — tap ✕ to deselect. Tapping
+  empty board outside the group box also deselects (and starts a
+  fresh lasso), tapping the Select tool or pressing Esc clears,
+  and a new lasso replaces the old selection. Dragging inside the
+  group box still moves everything together; Delete still removes
+  the group. Switching from Lasso to Pen/Eraser also deselects.
 
 ## v6.5 — what is new (Rahul's list, 2026-12-23 night)
 
