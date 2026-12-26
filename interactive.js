@@ -6595,7 +6595,7 @@
       if (e.key === 'Alt') altHeld = true; // v4.3: Alt disables frame snapping while held
       if (e.key === 'Shift') shiftHeld = true; // v5.8
       const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return; // v6.7: never steal keys while typing
 
       // v4.12: Standard Undo / Redo / Duplicate keyboard shortcuts
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -6631,7 +6631,12 @@
         toggleShortcutsModal();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && isTeacher()) {
         const k = e.key.toLowerCase();
-        if (k === 'v') switchTab('select');
+        // v6.7: XP-Pen Deco mini7 V2 buttons send keys 1-8 (see
+        // applyNumberShortcut). Plain digits only — Ctrl/Cmd/Alt
+        // combos above/below are untouched, and typing fields
+        // returned early at the top of this handler.
+        if (applyNumberShortcut(k)) e.preventDefault();
+        else if (k === 'v') switchTab('select');
         else if (k === 'p') { switchTab('pen'); selectPenSubTool('pen'); }
         else if (k === 'l') { switchTab('pen'); selectPenSubTool('laser'); }
         else if (k === 'e') { switchTab('pen'); selectPenSubTool('eraser'); }
@@ -11816,6 +11821,40 @@ const GeoSolids3D = (function () {
     return (lastEraserTool === 'rubber') ? 'rubber' : 'eraser';
   }
   // @shared-eraser-slider-end
+
+  // v6.7: number-key tool shortcuts for Rahul's XP-Pen Deco mini7 V2
+  // (its 8 express keys are set in the XP-Pen driver to send 1..8):
+  //   1 Pen   2 Eraser   3 Lasso   4 Select
+  //   5 Laser 6 Ruler    7 Protractor 8 Compass
+  // Each key does exactly what clicking the dock does. Instruments
+  // are shown ready (never toggled OFF by the key): if hidden, the
+  // key clicks the same dock toggle button, so placement in the
+  // working frame, history and sync all match a dock tap; if the
+  // instrument is already on the board it stays where it is.
+  // Returns true when the key was a number shortcut.
+  function applyNumberShortcut(key) {
+    if (key === '1') { switchTab('pen'); selectPenSubTool('pen'); return true; }
+    if (key === '2') { switchTab('pen'); selectPenSubTool('eraser'); return true; }
+    if (key === '3') { switchTab('pen'); selectPenSubTool('lasso'); return true; }
+    if (key === '4') { switchTab('select'); return true; }
+    if (key === '5') { switchTab('pen'); selectPenSubTool('laser'); return true; }
+    const instrumentKeys = {
+      '6': ['ruler', 'btnToggleRuler'],
+      '7': ['protractor', 'btnToggleProtractor'],
+      '8': ['compass', 'btnToggleCompass']
+    };
+    const entry = instrumentKeys[key];
+    if (entry) {
+      switchTab('instruments');
+      const inst = board.instruments[entry[0]];
+      if (inst && !inst.visible) {
+        const btn = document.getElementById(entry[1]);
+        if (btn) btn.click(); // same path as tapping the dock button
+      }
+      return true;
+    }
+    return false;
+  }
 
   function selectPenSubTool(sub) {
     // v6.6: leaving the Lasso tool for Pen/Eraser/etc. deselects

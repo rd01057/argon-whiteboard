@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<!-- Geo Board v6.6 -->
+<!-- Geo Board v6.7 -->
 
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
@@ -938,6 +938,7 @@ body.student-mode .dock-btn { flex: none; }
             <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-slate-600 dark:text-slate-300">
               <div><strong class="text-slate-900 dark:text-white">V / P / S / F / I / T</strong> — Switch tools (S = Shapes 2D/3D)</div>
               <div><strong class="text-slate-900 dark:text-white">L / E</strong> — Laser pointer / Eraser</div>
+              <div><strong class="text-slate-900 dark:text-white">1–8</strong> — Pen / Eraser / Lasso / Select / Laser / Ruler / Protractor / Compass (XP-Pen buttons)</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + Z / Y</strong> — Undo / Redo</div>
               <div><strong class="text-slate-900 dark:text-white">Ctrl/Cmd + D</strong> — Clone selected</div>
               <div><strong class="text-slate-900 dark:text-white">Right-drag / Space</strong> — Pan board</div>
@@ -1041,8 +1042,8 @@ body.student-mode .dock-btn { flex: none; }
     <!-- Bottom dock + floating sub-toolbar -->
     <div id="bottomBar">
       <nav id="bottomDock" class="argon-card" aria-label="Board Tools">
-        <button type="button" data-tab-btn="select" class="dock-btn dock-select teacher-only active" title="Select &amp; Move (V)"><span class="dock-ico">↖</span><span class="dock-label">Select</span></button>
-        <button type="button" data-tab-btn="pen" class="dock-btn dock-pen teacher-only " title="Pen, Highlighter, Laser &amp; Eraser (P)"><span class="dock-ico">✎</span><span class="dock-label">Pen</span></button>
+        <button type="button" data-tab-btn="select" class="dock-btn dock-select teacher-only active" title="Select &amp; Move (V / 4)"><span class="dock-ico">↖</span><span class="dock-label">Select</span></button>
+        <button type="button" data-tab-btn="pen" class="dock-btn dock-pen teacher-only " title="Pen, Highlighter, Laser &amp; Eraser (P / 1)"><span class="dock-ico">✎</span><span class="dock-label">Pen</span></button>
         <button type="button" data-tab-btn="shapes" class="dock-btn dock-shapes teacher-only " title="Shapes — 2D &amp; 3D (S)"><span class="dock-ico">◇</span><span class="dock-label">Shapes</span></button>
         <!-- v6.2: Lines icon removed from dock (Rahul); existing lines still render -->
         <button type="button" data-tab-btn="frames" class="dock-btn dock-frames teacher-only " title="Frames &amp; Grids (F)"><span class="dock-ico">⊞</span><span class="dock-label">Frames &amp; Grids</span></button>
@@ -1075,12 +1076,12 @@ body.student-mode .dock-btn { flex: none; }
       <!-- PEN TAB PANEL -->
       <div data-tab-panel="pen" class="hidden flex items-center gap-3 flex-wrap">
         <div class="tool-cluster" role="group" aria-label="Pen Mode">
-          <button type="button" data-pen-sub="pen" class="subtool-btn active" title="Freehand Pen (P)">✎ Pen</button>
+          <button type="button" data-pen-sub="pen" class="subtool-btn active" title="Freehand Pen (P / 1)">✎ Pen</button>
           <button type="button" data-pen-sub="highlighter" class="subtool-btn" title="Translucent Highlighter">🖍 Highlighter</button>
-          <button type="button" data-pen-sub="laser" class="subtool-btn" title="Live Laser Pointer — trails fade out automatically and sync to students (L)">🔴 Laser</button>
-          <button type="button" data-pen-sub="eraser" class="subtool-btn" title="Stroke / Object Eraser (E) — deletes a whole stroke">⌫ Eraser</button>
+          <button type="button" data-pen-sub="laser" class="subtool-btn" title="Live Laser Pointer — trails fade out automatically and sync to students (L / 5)">🔴 Laser</button>
+          <button type="button" data-pen-sub="eraser" class="subtool-btn" title="Stroke / Object Eraser (E / 2) — deletes a whole stroke">⌫ Eraser</button>
           <button type="button" data-pen-sub="rubber" class="subtool-btn" title="Rubber — erase only the part you rub (real eraser)">🧽 Rubber</button>
-          <button type="button" data-pen-sub="lasso" class="subtool-btn" title="Lasso — draw a loop to select everything under its boundary">🪢 Lasso</button>
+          <button type="button" data-pen-sub="lasso" class="subtool-btn" title="Lasso (3) — draw a loop to select everything under its boundary">🪢 Lasso</button>
           <button type="button" data-pen-sub="measure" class="subtool-btn" title="Draw Measured Segment in cm">📏 Measure (cm)</button>
         </div>
 
@@ -1259,13 +1260,13 @@ body.student-mode .dock-btn { flex: none; }
       <!-- INSTRUMENTS TAB PANEL -->
       <div data-tab-panel="instruments" class="hidden flex items-center gap-2 flex-wrap">
         <div class="tool-cluster">
-          <button type="button" id="btnToggleRuler" class="subtool-btn">
+          <button type="button" id="btnToggleRuler" class="subtool-btn" title="Show / hide Ruler (6)">
             📏 Ruler (0–30 cm)
           </button>
-          <button type="button" id="btnToggleProtractor" class="subtool-btn">
+          <button type="button" id="btnToggleProtractor" class="subtool-btn" title="Show / hide Protractor (7)">
             📐 Protractor (0–180°)
           </button>
-          <button type="button" id="btnToggleCompass" class="subtool-btn">
+          <button type="button" id="btnToggleCompass" class="subtool-btn" title="Show / hide Compass (8)">
             🧭 Compass
           </button>
         </div>

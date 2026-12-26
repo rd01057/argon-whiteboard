@@ -1,4 +1,20 @@
-# Geo Board — Geometry Whiteboard v6.6
+# Geo Board — Geometry Whiteboard v6.7
+
+## v6.7 — what is new (Rahul's XP-Pen buttons, 2026-12-26)
+
+- **Number keys 1–8 select tools** (for the XP-Pen Deco mini7 V2
+  express keys, set in the XP-Pen driver to send 1..8):
+  **1 Pen · 2 Eraser · 3 Lasso · 4 Select · 5 Laser · 6 Ruler ·
+  7 Protractor · 8 Compass**. Each key does exactly what tapping
+  the dock does. Ruler/Protractor/Compass keys show the instrument
+  ready on the board (placed in the working frame, synced) and
+  never hide an instrument that is already showing — use the dock
+  button to hide it. Keys work for the teacher only, plain digits
+  only (no Ctrl/Cmd/Alt), and never while typing in a text box,
+  chat, room code or password field. Existing letter shortcuts
+  (V/P/L/E/S/F/I/T) are unchanged. Shortcut hints added to tool
+  tooltips and the ? shortcuts list.
+
 
 ## v6.6 — what is new (Rahul's list, 2026-12-24/25)
 
